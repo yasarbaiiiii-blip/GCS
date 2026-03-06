@@ -438,20 +438,17 @@ export const VehicleStatusCard: React.FC<Props> = ({ status, telemetry, isConnec
         </View>
 
         {/* GPS/RTK - Now a button */}
-        <TouchableOpacity
+        <View
           key="gps-rtk"
           style={styles.statusRow}
-          onPress={handleRTKPress}
-          activeOpacity={0.7}
         >
           <Text style={styles.label}>GPS/RTK</Text>
           <View style={styles.valueRow}>
             <View style={[styles.accuracyBox, { backgroundColor: rtkStatusColor }]}>
               <Text style={styles.accuracyValue}>{status.gps}</Text>
             </View>
-            <Text style={styles.gearIcon}> ⚙</Text>
           </View>
-        </TouchableOpacity>
+        </View>
 
         <View key="satellites" style={styles.statusRow}>
           <Text style={styles.label}>Satellites</Text>

@@ -14,6 +14,7 @@ import { colors } from '../theme/colors';
 import { useRover } from '../context/RoverContext';
 import { FailsafeModeSelector } from '../components/pathplan/FailsafeModeSelector';
 import { ServoConfigModal } from '../components/settings/ServoConfigModal';
+import { RTKInjectionScreen } from '../components/missionreport/RTKInjectionScreen';
 
 interface SettingsScreenProps {
   visible: boolean;
@@ -21,8 +22,9 @@ interface SettingsScreenProps {
 }
 
 const SettingsScreenComponent: React.FC<SettingsScreenProps> = ({ visible, onClose }) => {
-  const { gpsFailsafeMode, setGpsFailsafeMode, telemetry, services, onMissionEvent } = useRover();
+  const { gpsFailsafeMode, setGpsFailsafeMode, telemetry, services, onMissionEvent, connectionState } = useRover();
   const [showFailsafeSelector, setShowFailsafeSelector] = useState(false);
+  const [showRTKInjection, setShowRTKInjection] = useState(false);
 
   // TTS State
   const [ttsEnabled, setTtsEnabled] = useState(false);
@@ -765,6 +767,28 @@ const SettingsScreenComponent: React.FC<SettingsScreenProps> = ({ visible, onClo
               )}
             </View>
 
+            {/* RTK Injection Section */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionIcon}>📡</Text>
+                <Text style={styles.sectionTitle}>RTK Injection</Text>
+              </View>
+
+              <TouchableOpacity
+                style={styles.configureButton}
+                onPress={() => setShowRTKInjection(true)}
+              >
+                <Text style={styles.configureButtonIcon}>⚙️</Text>
+                <View style={styles.configureButtonContent}>
+                  <Text style={styles.configureButtonTitle}>Open RTK Injection Settings</Text>
+                  <Text style={styles.configureButtonDescription}>
+                    Configure NTRIP and LoRa RTK streams
+                  </Text>
+                </View>
+                <Text style={styles.configureButtonArrow}>›</Text>
+              </TouchableOpacity>
+            </View>
+
             <View style={[styles.section, styles.sectionDisabled]}>
               <View style={styles.sectionHeader}>
                 <Text style={styles.sectionIcon}>💧</Text>
@@ -869,6 +893,13 @@ const SettingsScreenComponent: React.FC<SettingsScreenProps> = ({ visible, onClo
           onClose={() => setShowServoConfigModal(false)}
           onTest={handleServoTest}
           onSave={handleServoSave}
+        />
+
+        <RTKInjectionScreen
+          visible={showRTKInjection}
+          onClose={() => setShowRTKInjection(false)}
+          services={services}
+          isConnected={connectionState === 'connected'}
         />
       </View>
     </Modal>

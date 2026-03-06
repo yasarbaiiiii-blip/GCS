@@ -9,7 +9,6 @@ import { SystemStatusPanel } from '../components/missionreport/SystemStatusPanel
 import { WaypointsTable } from '../components/missionreport/WaypointsTable';
 import { MissionMap } from '../components/missionreport/MissionMap';
 import { Mode, VehicleStatus, Waypoint } from '../components/missionreport/types';
-import { RTKInjectionScreen } from '../components/missionreport/RTKInjectionScreen';
 import { useRover } from '../context/RoverContext';
 import { AutoAssignDialog } from '../components/missionreport/AutoAssignDialog';
 import { WaypointPreviewDialog } from '../components/missionreport/WaypointPreviewDialog';
@@ -127,16 +126,10 @@ export default function MissionReportScreen() {
   // Full screen map state
   const [isMapFullscreen, setIsMapFullscreen] = useState(false);
 
-  // RTK Injection overlay
-  const [showRTKInjection, setShowRTKInjection] = useState(false);
-
   // Toggle full screen map mode
   const toggleMapFullscreen = () => {
     setIsMapFullscreen(prev => !prev);
   };
-
-  const openRTKInjection = () => setShowRTKInjection(true);
-  const closeRTKInjection = () => setShowRTKInjection(false);
   
   // TRAIL DISABLED: Trail tracking for rover path visualization
   // const [trailPoints, setTrailPoints] = useState<Array<{ latitude: number; longitude: number }>>([]);
@@ -1898,7 +1891,6 @@ export default function MissionReportScreen() {
                   stopRTK: services.stopRTK,
                   getRTKStatus: services.getRTKStatus,
                 }}
-                onOpenRTKInjection={openRTKInjection}
               />
               <MissionProgressCard
                 waypoints={getDisplayMissionData().waypoints}
@@ -2017,13 +2009,6 @@ export default function MissionReportScreen() {
           </TouchableOpacity>
         </View>
       )}
-
-        <RTKInjectionScreen
-          visible={showRTKInjection}
-          onClose={closeRTKInjection}
-          services={services}
-          isConnected={connectionState === 'connected'}
-        />
 
       {/* Auto-Assign Dialog */}
       <AutoAssignDialog

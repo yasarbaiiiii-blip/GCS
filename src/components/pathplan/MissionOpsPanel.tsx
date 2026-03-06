@@ -52,7 +52,7 @@ const MissionOpsPanel: React.FC<Props> = ({
     onRequestUpload,
     onManualControlOpen,
 }) => {
-    const { missionMode, setMissionMode } = useRover();
+    const { missionMode, setMissionMode, telemetry } = useRover();
     const [showExportDialog, setShowExportDialog] = useState(false);
     const [selectedExportFormat, setSelectedExportFormat] = useState<'qgc' | 'json' | 'kml' | 'csv' | 'dxf'>('qgc');
     const [showModeDialog, setShowModeDialog] = useState(false);
@@ -247,7 +247,26 @@ const MissionOpsPanel: React.FC<Props> = ({
         ]);
     };
 
-    const lastWaypoint = waypoints.length ? waypoints[waypoints.length - 1] : null;
+    const getFixTypeLabel = (fixType: number): string => {
+        const labels: { [key: number]: string } = {
+            0: 'No GPS',
+            1: 'No Fix',
+            2: '2D Fix',
+            3: '3D Fix',
+            4: 'DGPS',
+            5: 'RTK Float',
+            6: 'RTK Fixed',
+        };
+        return labels[fixType] || 'Unknown';
+    };
+
+    const gpsRtkStatus = getFixTypeLabel(telemetry.rtk.fix_type);
+    const gpsRtkColor =
+        telemetry.rtk.fix_type >= 5
+            ? colors.success
+            : telemetry.rtk.fix_type >= 3
+                ? colors.warning
+                : colors.danger;
 
     // Handle exit from manual control mode
     const handleExitManualMode = () => {
@@ -407,8 +426,11 @@ const MissionOpsPanel: React.FC<Props> = ({
                             </>
                         ) : (
                             <>
-                                <View>
-                                    <Text style={styles.coordsText}>X:{lastWaypoint ? lastWaypoint.lat.toFixed(7) : ''} Y:{lastWaypoint ? (lastWaypoint as any).lon.toFixed(7) : ''}</Text>
+                                <View style={styles.gpsBarRow}>
+                                    <Text style={styles.gpsBarLabel}>GPS/RTK</Text>
+                                    <View style={[styles.gpsBarValueBox, { backgroundColor: gpsRtkColor }]}>
+                                        <Text style={styles.gpsBarValue}>{gpsRtkStatus}</Text>
+                                    </View>
                                 </View>
                                 <TouchableOpacity
                                     style={styles.trashIcon}
@@ -541,10 +563,27 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'space-between',
     },
-    coordsText: {
+    gpsBarRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    gpsBarLabel: {
         color: colors.textSecondary,
-        fontFamily: 'monospace',
         fontSize: 12,
+        fontWeight: '600',
+    },
+    gpsBarValueBox: {
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 6,
+        minWidth: 72,
+        alignItems: 'center',
+    },
+    gpsBarValue: {
+        color: '#FFFFFF',
+        fontSize: 11,
+        fontWeight: '700',
     },
     trashIcon: {
         padding: 6,
