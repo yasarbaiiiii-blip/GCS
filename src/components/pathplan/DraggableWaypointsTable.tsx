@@ -95,7 +95,7 @@ const WebDraggableRow: React.FC<{
             {/* Delete Button */}
             {onDelete && (
                 <RNTouchableOpacity style={styles.deleteBtn} onPress={() => onDelete(item.id)}>
-                    <Ionicons name="trash-outline" size={22} color="#F87171" />
+                    <Text style={styles.deleteText}>Delete</Text>
                 </RNTouchableOpacity>
             )}
         </div>
@@ -221,7 +221,7 @@ const NativeWaypointRow = memo((
                         disabled={isActive}
                         hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                     >
-                        <Ionicons name="trash-outline" size={22} color="#F87171" />
+                        <Text style={styles.deleteText}>Delete</Text>
                     </TouchableOpacity>
                 )}
             </View>
@@ -326,6 +326,7 @@ const styles = StyleSheet.create({
     colDist: { flex: 0.96 },
     colMark: { flex: 0.6, alignItems: 'center' },
     deleteBtn: { flex: 0.64, alignItems: 'center', padding: 4 },
+    deleteText: { color: '#F87171', fontSize: 16, fontWeight: '600' },
     emptyState: {
         flex: 1,
         justifyContent: 'center',

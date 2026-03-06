@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { colors } from '../../theme/colors';
 
@@ -19,6 +19,8 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
   onShowTextTool,
   onShowDrawTool,
 }) => {
+  const [isExpanded, setIsExpanded] = useState(false);
+
   const drawingTools = [
     { name: 'line', icon: '📍', title: 'Points', color: colors.greenBtn },
     { name: 'draw', icon: '✏️', title: 'Draw', color: colors.greenBtn },
@@ -61,11 +63,14 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
   return (
     <View style={styles.container}>
       {/* Header */}
-      <View style={styles.header}>
+      <TouchableOpacity style={styles.header} onPress={() => setIsExpanded(prev => !prev)} activeOpacity={0.8}>
         <Text style={styles.headerIcon}>✏️</Text>
         <Text style={styles.headerText}>Drawing Tools</Text>
-      </View>
+        <Text style={styles.headerArrow}>{isExpanded ? '▲' : '▼'}</Text>
+      </TouchableOpacity>
 
+      {isExpanded && (
+        <>
       {/* Tool Buttons in Grid */}
       <View style={styles.toolsGrid3Cols}>
         {[...drawingTools, ...generatorTools].map((tool, idx) => {
@@ -114,6 +119,8 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
           </TouchableOpacity>
         </View>
       )}
+        </>
+      )}
     </View>
   );
 };
@@ -142,6 +149,12 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: colors.text,
+  },
+  headerArrow: {
+    marginLeft: 'auto',
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
   },
   toolsGrid3Cols: {
     flexDirection: 'row',

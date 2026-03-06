@@ -252,7 +252,7 @@ export const PathSequenceSidebar: React.FC<Props> = ({
                                 style={styles.actionBtn}
                                 onPress={() => onDeleteWaypoint?.(wp.id)}
                             >
-                                <Text style={styles.actionIcon}>🗑️</Text>
+                                <Text style={styles.actionIcon}>Delete</Text>
                             </TouchableOpacity>
                         </View>
                     </TouchableOpacity>
@@ -319,7 +319,7 @@ export const PathSequenceSidebar: React.FC<Props> = ({
                     <View style={{ flex: 1, marginTop: 12, borderRadius: 16 }}>
                     <View style={{ flexDirection: 'row', backgroundColor: '#0a2540', paddingVertical: 10, borderBottomWidth: 2, borderBottomColor: colors.border, width: '100%', alignItems: 'center', borderTopLeftRadius: 16, borderTopRightRadius: 16 }}>
                         <View style={{ width: 36 }} />
-                        <Text style={{ flex: 0.7, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>#</Text>
+                        <Text style={{ flex: 0.7, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>S no</Text>
                         <TouchableOpacity style={{ flex: 1.2 }} onPress={() => setShowBlockDialog(true)}>
                             <Text style={{ color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>Block</Text>
                         </TouchableOpacity>
@@ -332,7 +332,7 @@ export const PathSequenceSidebar: React.FC<Props> = ({
                         <Text style={{ flex: 2, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>Latitude</Text>
                         <Text style={{ flex: 2, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>Longitude</Text>
                         <Text style={{ flex: 1.2, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>Altitude</Text>
-                        <Text style={{ flex: 1.2, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>Dist (m)</Text>
+                        <Text style={{ flex: 1.2, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>Distance</Text>
                         <Text style={{ flex: 0.8, color: '#67E8F9', fontWeight: 'bold', textAlign: 'center', fontSize: 20 }}>Mark</Text>
                         <View style={{ flex: 0.8 }} />
                     </View>
@@ -547,3 +547,4 @@ const styles = StyleSheet.create({
         fontSize: 16,
     },
 });
+
