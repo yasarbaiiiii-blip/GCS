@@ -1,8 +1,8 @@
-﻿import React, { useState, useRef, useMemo, useEffect } from 'react';
-import { View, StyleSheet, TouchableOpacity, Text, Alert, PanResponder, Animated } from 'react-native';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { View, StyleSheet, TouchableOpacity, Text, Alert, PanResponder, Animated, TextInput, useWindowDimensions } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
-import { Fontisto } from '@expo/vector-icons';
+import { Fontisto, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from '../../theme/colors';
 import { PathPlanWaypoint, DrawingMode } from '../../types/pathplan';
 import { MapVisualizationControls, MapVisualization } from './MapVisualizationControls';
@@ -51,6 +51,7 @@ interface Props {
   measureResult?: { distance: number; heading: number } | null;
   onMeasureClear?: () => void;
   onMeasureWaypointSelect?: (id: number) => void;
+  onFieldMoveLocked?: (dLat: number, dLng: number) => void;
   isVisible?: boolean;     // When false, pauses Leaflet rendering to save GPU/CPU
 }
 
@@ -86,6 +87,7 @@ export const PathPlanMap: React.FC<Props> = ({
   measureResult = null,
   onMeasureClear,
   onMeasureWaypointSelect,
+  onFieldMoveLocked,
   isVisible = true,
 }) => {
   const webViewRef = useRef<WebView | null>(null);
@@ -93,13 +95,68 @@ export const PathPlanMap: React.FC<Props> = ({
   const lastUpdateRef = useRef<number>(0);
   const UPDATE_THROTTLE_MS = 100; // Throttle position updates to 100ms (10 Hz) to match web app
 
-  const [drawingMode, setDrawingMode] = useState<DrawingMode>('none');
-  const [tempPoints, setTempPoints] = useState<{ latitude: number; longitude: number }[]>([]);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; waypointId: number } | null>(null);
-  const [measureOverlayPos, setMeasureOverlayPos] = useState({ x: 10, y: 120 });
+   const [drawingMode, setDrawingMode] = useState<DrawingMode>('none');
+   const [tempPoints, setTempPoints] = useState<{ latitude: number; longitude: number }[]>([]);
+   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; waypointId: number } | null>(null);
+   const [measureOverlayPos, setMeasureOverlayPos] = useState({ x: 10, y: 120 });
+   const [isFieldMoveActive, setIsFieldMoveActive] = useState(false);
+   const [manualLat, setManualLat] = useState('');
+   const [manualLon, setManualLon] = useState('');
+   const windowSize = useWindowDimensions();
+   const windowSizeRef = useRef(windowSize);
+   
+   // Update windowSizeRef when windowSize changes
+   useEffect(() => {
+     windowSizeRef.current = windowSize;
+   }, [windowSize]);
+   
+   // Draggable UI State
+   const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+   const [dockSide, setDockSide] = useState<'top' | 'bottom' | 'left' | 'right'>('bottom');
+   const [isCollapsed, setIsCollapsed] = useState(false);
+   const panelRef = useRef<View>(null);
+   const [panelDimensions, setPanelDimensions] = useState<{width: number, height: number}>({width: 0, height: 0});
+   const collapseAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
+
   const measurePanResponderRef = useRef<any>(null);
   const measureDragStartRef = useRef({ x: 0, y: 0 });
   
+  // Marking Tools Draggable Logic
+  const moveFieldPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, gesture) =>
+        Math.abs(gesture.dx) > 5 || Math.abs(gesture.dy) > 5,
+      onPanResponderGrant: () => {
+        pan.setOffset({
+          x: (pan.x as any)._value,
+          y: (pan.y as any)._value,
+        });
+      },
+      onPanResponderMove: Animated.event([null, { dx: pan.x, dy: pan.y }], {
+        useNativeDriver: false,
+      }),
+      onPanResponderRelease: (e, gesture) => {
+        pan.flattenOffset();
+        
+        // Determine nearest side for the arrow logic
+        const { moveX, moveY } = gesture;
+        const { width, height } = windowSizeRef.current;
+        
+        const distTop = moveY;
+        const distBottom = height - moveY;
+        const distLeft = moveX;
+        const distRight = width - moveX;
+        
+        const minDist = Math.min(distTop, distBottom, distLeft, distRight);
+        if (minDist === distTop) setDockSide('top');
+        else if (minDist === distBottom) setDockSide('bottom');
+        else if (minDist === distLeft) setDockSide('left');
+        else setDockSide('right');
+      },
+    })
+  ).current;
+
   const drawingPointsRef = useRef<{ lat: number; lng: number }[]>([]);
   const mapInitializedRef = useRef(false);
   const lastWaypointsRef = useRef<string>(''); // Track waypoints changes by serialized string
@@ -113,25 +170,101 @@ export const PathPlanMap: React.FC<Props> = ({
   // const TRAIL_FADE_START_SEC = 15; // Start fading after 15 seconds
   // const TRAIL_MAX_AGE_SEC = 60; // Remove points older than 60 seconds
 
-  // Initialize PanResponder for measure overlay dragging (created once)
-  const measureOverlayPosRef = useRef(measureOverlayPos);
-  measureOverlayPosRef.current = measureOverlayPos;
+   // Initialize PanResponder for measure overlay dragging (created once)
+   const measureOverlayPosRef = useRef(measureOverlayPos);
+   measureOverlayPosRef.current = measureOverlayPos;
 
-  useEffect(() => {
-    measurePanResponderRef.current = PanResponder.create({
-      onStartShouldSetPanResponder: () => false,
-      onMoveShouldSetPanResponder: (_, gestureState) =>
-        Math.abs(gestureState.dx) > 5 || Math.abs(gestureState.dy) > 5,
-      onPanResponderGrant: () => {
-        measureDragStartRef.current = { x: measureOverlayPosRef.current.x, y: measureOverlayPosRef.current.y };
-      },
-      onPanResponderMove: (_, gestureState) => {
-        const newX = Math.max(0, measureDragStartRef.current.x + gestureState.dx);
-        const newY = Math.max(0, measureDragStartRef.current.y + gestureState.dy);
-        setMeasureOverlayPos({ x: newX, y: newY });
-      },
-    });
-  }, []);
+   useEffect(() => {
+     measurePanResponderRef.current = PanResponder.create({
+       onStartShouldSetPanResponder: () => false,
+       onMoveShouldSetPanResponder: (_, gestureState) =>
+         Math.abs(gestureState.dx) > 5 || Math.abs(gestureState.dy) > 5,
+       onPanResponderGrant: () => {
+         measureDragStartRef.current = { x: measureOverlayPosRef.current.x, y: measureOverlayPosRef.current.y };
+       },
+       onPanResponderMove: (_, gestureState) => {
+         const newX = Math.max(0, measureDragStartRef.current.x + gestureState.dx);
+         const newY = Math.max(0, measureDragStartRef.current.y + gestureState.dy);
+         setMeasureOverlayPos({ x: newX, y: newY });
+       },
+     });
+   }, []);
+
+    // Slide animation functions
+    const startCollapseAnimation = () => {
+      // Cancel any ongoing animation
+      if (collapseAnimationRef.current) {
+        collapseAnimationRef.current.stop();
+      }
+
+      // Calculate target position based on dockSide
+      const { width, height } = windowSizeRef.current;
+      // Use real panel dimensions; fall back to safe estimates if not yet measured
+      const pw = panelDimensions.width  > 0 ? panelDimensions.width  : Math.min(width * 0.9, 400);
+      const ph = panelDimensions.height > 0 ? panelDimensions.height : 220;
+
+      let targetX = 0;
+      let targetY = 0;
+
+      if (dockSide === 'top') {
+        targetY = -ph;
+      } else if (dockSide === 'bottom') {
+        targetY = height;
+      } else if (dockSide === 'left') {
+        targetX = -pw;
+      } else if (dockSide === 'right') {
+        targetX = width;
+      }
+
+      // Start slide animation
+      collapseAnimationRef.current = Animated.timing(
+        pan,
+        {
+          toValue: { x: targetX, y: targetY },
+          duration: 300,
+          useNativeDriver: false,
+        }
+      );
+      collapseAnimationRef.current.start();
+    };
+
+   const startExpandAnimation = () => {
+     // Cancel any ongoing animation
+     if (collapseAnimationRef.current) {
+       collapseAnimationRef.current.stop();
+     }
+
+     // Animate back to center (0,0)
+     collapseAnimationRef.current = Animated.timing(
+       pan,
+       {
+         toValue: { x: 0, y: 0 },
+         duration: 300,
+         useNativeDriver: false,
+       }
+     );
+     collapseAnimationRef.current.start();
+    };
+
+    useEffect(() => {
+      if (activeDrawingTool === 'move-field') {
+        setIsCollapsed(false);
+      }
+    }, [activeDrawingTool]);
+
+  const getCollapseIconName = (side: typeof dockSide) => {
+    if (side === 'top') return 'chevron-up';
+    if (side === 'bottom') return 'chevron-down';
+    if (side === 'left') return 'chevron-left';
+    return 'chevron-right';
+  };
+
+  const getExpandIconName = (side: typeof dockSide) => {
+    if (side === 'top') return 'chevron-down';
+    if (side === 'bottom') return 'chevron-up';
+    if (side === 'left') return 'chevron-right';
+    return 'chevron-left';
+  };
 
   // Generate HTML ONLY ONCE on component mount - never regenerate
   const mapHTML = useMemo(() => {
@@ -160,7 +293,7 @@ export const PathPlanMap: React.FC<Props> = ({
     html, body, #map { width: 100%; height: 100%; }
     .leaflet-control-zoom { display: none; }
 
-    /* ── Control Buttons (top-right) ── */
+    /* -- Control Buttons (top-right) -- */
     .custom-controls {
       position: absolute;
       top: 12px;
@@ -193,7 +326,7 @@ export const PathPlanMap: React.FC<Props> = ({
     }
     .control-btn svg { width: 20px; height: 20px; }
 
-    /* ── Zoom Controls (top-left) ── */
+    /* -- Zoom Controls (top-left) -- */
     .zoom-controls {
       position: absolute;
       top: 12px;
@@ -228,7 +361,7 @@ export const PathPlanMap: React.FC<Props> = ({
       background: rgba(59, 130, 246, 0.25);
     }
 
-    /* ── Position Overlay (bottom-right) ── */
+    /* -- Position Overlay (bottom-right) -- */
     .position-overlay {
       position: absolute;
       bottom: 12px;
@@ -267,7 +400,7 @@ export const PathPlanMap: React.FC<Props> = ({
       line-height: 1.5;
     }
 
-    /* ── Waypoint pulse animation ── */
+    /* -- Waypoint pulse animation -- */
     /* PERFORMANCE: Changed from box-shadow to transform/opacity for GPU acceleration */
     @keyframes wp-pulse {
       0% { transform: scale(1); opacity: 1; }
@@ -290,14 +423,14 @@ export const PathPlanMap: React.FC<Props> = ({
       will-change: transform, opacity;
     }
 
-    /* ── Marker GPU acceleration ── */
+    /* -- Marker GPU acceleration -- */
     .custom-marker {
       will-change: transform;
       transform: translateZ(0);
       backface-visibility: hidden;
     }
 
-    /* ── Polyline glow filter ── */
+    /* -- Polyline glow filter -- */
     /* PERFORMANCE: Drop-shadow filter disabled - causes lag with 100+ waypoints during zoom */
     /* .leaflet-overlay-pane svg { filter: drop-shadow(0 0 3px rgba(249,115,22,0.4)); } */
   </style>
@@ -319,7 +452,7 @@ export const PathPlanMap: React.FC<Props> = ({
   
   <div class="zoom-controls">
     <button class="zoom-btn" onclick="map.zoomIn()">+</button>
-    <button class="zoom-btn" onclick="map.zoomOut()">−</button>
+    <button class="zoom-btn" onclick="map.zoomOut()">-</button>
   </div>
   
   <div class="position-overlay">
@@ -360,7 +493,7 @@ export const PathPlanMap: React.FC<Props> = ({
     let missionPolyline = null;
     let missionGlowLine = null;
     const waypointMarkers = [];
-    // FIX 1: marker registry — key: wp.id, value: L.marker
+    // FIX 1: marker registry � key: wp.id, value: L.marker
     const markerRegistry = new Map();
     // FIX 2: drag-on-demand state
     window._activeDragId = null;
@@ -369,10 +502,23 @@ export const PathPlanMap: React.FC<Props> = ({
     // window.roverTrail = null;
     
     function getWaypointIcon(wp, index) {
+      const currentZoom = map.getZoom();
+      const isLowDetail = currentZoom < 18;
+      
       let fill = '#f97316';
       if (wp.isStart) fill = '#16a34a';
       if (wp.isSelected) fill = '#3B82F6';
       
+      if (isLowDetail && !wp.isSelected) {
+        // High-performance dot icon for zoomed-out view
+        return L.divIcon({
+          html: \`<div style="background:\${fill};width:8px;height:8px;border-radius:50%;border:1px solid rgba(255,255,255,0.5);"></div>\`,
+          className: 'custom-marker-dot',
+          iconSize: [8, 8],
+          iconAnchor: [4, 4],
+        });
+      }
+
       const size = wp.isSelected ? 48 : 36;
       // PERFORMANCE: Drop-shadow filter removed - causes lag with 100+ waypoints during zoom
       // Use simple border instead for visual depth
@@ -484,38 +630,67 @@ export const PathPlanMap: React.FC<Props> = ({
       }
     }
 
-    // FIX 1: Diff engine — add/remove/move only changed markers
+    // FIX 1: Diff engine � add/remove/move only changed markers
     function diffAndUpdate(newWaypoints) {
+      window.currentWaypoints = newWaypoints;
+      const bounds = map.getBounds();
       const newIds = new Set(newWaypoints.map(function(w) { return w.id; }));
-      // Remove markers no longer in list
+      
+      // Remove markers no longer in list OR currently out of bounds (culling)
       markerRegistry.forEach(function(marker, id) {
         if (!newIds.has(id)) {
           map.removeLayer(marker);
           markerRegistry.delete(id);
+        } else {
+          // If in list, check if still in viewport (culling)
+          const wp = newWaypoints.find(w => w.id === id);
+          if (wp && !bounds.contains([wp.lat, wp.lon]) && !wp.isSelected) {
+            map.removeLayer(marker);
+            markerRegistry.delete(id);
+          }
         }
       });
-      // Add new markers or move existing ones
+
+      // Add new markers or move existing ones (only if in viewport)
       newWaypoints.forEach(function(wp, index) {
+        const isInViewport = bounds.contains([wp.lat, wp.lon]) || wp.isSelected;
+        
         if (markerRegistry.has(wp.id)) {
           const existing = markerRegistry.get(wp.id);
-          const pos = existing.getLatLng();
-          if (pos.lat !== wp.lat || pos.lng !== wp.lon) {
-            existing.setLatLng([wp.lat, wp.lon]);
+          if (!isInViewport) {
+            map.removeLayer(existing);
+            markerRegistry.delete(wp.id);
+          } else {
+            const pos = existing.getLatLng();
+            if (pos.lat !== wp.lat || pos.lng !== wp.lon) {
+              existing.setLatLng([wp.lat, wp.lon]);
+            }
           }
-        } else {
+        } else if (isInViewport) {
           const marker = createMarker(wp, index);
           markerRegistry.set(wp.id, marker);
         }
       });
-      // Rebuild waypointMarkers[] in order for Effect B (uses index-based access)
+      
+      // Update ordered marker array for Effect B (uses index-based access)
       waypointMarkers.length = 0;
       newWaypoints.forEach(function(wp) {
-        waypointMarkers.push(markerRegistry.get(wp.id));
+        waypointMarkers.push(markerRegistry.get(wp.id) || null);
       });
+
       updatePolyline(newWaypoints);
     }
 
-    // FIX 1: Chunked initial load — yields to render loop every 50 markers
+    // Refresh markers on move/zoom
+    function refreshVisibleMarkers() {
+      if (!window.currentWaypoints) return;
+      diffAndUpdate(window.currentWaypoints);
+    }
+
+    map.on('moveend', refreshVisibleMarkers);
+    map.on('zoomend', refreshVisibleMarkers);
+
+    // FIX 1: Chunked initial load � yields to render loop every 50 markers
     function chunkedLoad(newWaypoints) {
       const CHUNK = 50;
       var i = 0;
@@ -607,7 +782,7 @@ export const PathPlanMap: React.FC<Props> = ({
         zIndexOffset: 1000,
       }).addTo(map);
 
-      roverMarker.bindPopup(\`<strong>Rover</strong><br>Heading: \${roverData.heading !== null ? roverData.heading.toFixed(1) + '°' : 'N/A'}<br>Lat: \${roverData.lat.toFixed(7)}<br>Lon: \${roverData.lon.toFixed(7)}\`);
+      roverMarker.bindPopup(\`<strong>Rover</strong><br>Heading: \${roverData.heading !== null ? roverData.heading.toFixed(1) + '�' : 'N/A'}<br>Lat: \${roverData.lat.toFixed(7)}<br>Lon: \${roverData.lon.toFixed(7)}\`);
       // console.log('[PathPlanMap] Rover marker added to map');
     } else {
       // console.log('[PathPlanMap] Rover position not available - hasPosition:', roverData.hasPosition);
@@ -615,7 +790,7 @@ export const PathPlanMap: React.FC<Props> = ({
     
     // ========== ORTHO SNAP FEATURE (IMPROVED) ==========
     window.ORTHO_ANGLES = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
-    window.ORTHO_SNAP_THRESHOLD = 5; // degrees - snap when within 5° of target angle
+    window.ORTHO_SNAP_THRESHOLD = 5; // degrees - snap when within 5� of target angle
     window.orthoGuideState = {
       lastWaypoint: null,
       guideLine: null,
@@ -642,6 +817,64 @@ export const PathPlanMap: React.FC<Props> = ({
 
     // ========== POINT TOOL STATE ==========
     window.isPointToolActive = false;
+
+    // ========== FIELD MOVE MODE STATE ==========
+    window.isFieldMoveMode = false;
+    window.fieldMoveOffset = { lat: 0, lng: 0 };
+    window.fieldMoveStartLatLng = null;
+
+    window.getWaypointCenter = function(points) {
+      if (!points || !points.length) return map.getCenter();
+      var sumLat = 0;
+      var sumLng = 0;
+      var count = 0;
+      points.forEach(function(point) {
+        var lat = Number(point.lat);
+        var lng = Number(point.lon || point.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          sumLat += lat;
+          sumLng += lng;
+          count += 1;
+        }
+      });
+      if (!count) return map.getCenter();
+      return { lat: sumLat / count, lng: sumLng / count };
+    };
+    // Field move helper: when activated, record current map center as reference
+    window.activateFieldMoveMode = function() {
+      window.isFieldMoveMode = true;
+      window.fieldMoveStartLatLng = map.getCenter();
+      // Add a translucent overlay to indicate all points are being moved as one unit
+      if (!window.fieldMoveOverlay) {
+        window.fieldMoveOverlay = L.rectangle(map.getBounds(), {
+          color: '#f59e0b',
+          weight: 2,
+          fillColor: '#f59e0b',
+          fillOpacity: 0.08,
+          dashArray: '8, 6'
+        }).addTo(map);
+      } else {
+        window.fieldMoveOverlay.setBounds(map.getBounds());
+      }
+    };
+
+    window.deactivateFieldMoveMode = function() {
+      window.isFieldMoveMode = false;
+      window.fieldMoveStartLatLng = null;
+      if (window.fieldMoveOverlay) {
+        map.removeLayer(window.fieldMoveOverlay);
+        window.fieldMoveOverlay = null;
+      }
+    };
+
+    window.getFieldMoveDelta = function() {
+      if (!window.fieldMoveStartLatLng) return { dLat: 0, dLng: 0 };
+      const currentCenter = map.getCenter();
+      return {
+        dLat: currentCenter.lat - window.fieldMoveStartLatLng.lat,
+        dLng: currentCenter.lng - window.fieldMoveStartLatLng.lng
+      };
+    };
 
     window.calculateBearing = function(lat1, lon1, lat2, lon2) {
       const dLon = (lon2 - lon1) * Math.PI / 180;
@@ -710,7 +943,7 @@ export const PathPlanMap: React.FC<Props> = ({
         if (window.mapVisualization && window.mapVisualization.angleLabel) {
           const midLat = (lastWp.lat + snappedLatLng.lat) / 2;
           const midLng = (lastWp.lon + snappedLatLng.lng) / 2;
-          const labelHtml = '<div style="background:rgba(16,185,129,0.95);color:white;padding:4px 8px;border-radius:4px;font-size:12px;font-weight:700;border:2px solid rgba(16,185,129,0.8);white-space:nowrap;font-family:monospace;display:inline-block;min-width:50px;text-align:center;">' + snappedAngle.toFixed(0) + '°</div>';
+          const labelHtml = '<div style="background:rgba(16,185,129,0.95);color:white;padding:4px 8px;border-radius:4px;font-size:12px;font-weight:700;border:2px solid rgba(16,185,129,0.8);white-space:nowrap;font-family:monospace;display:inline-block;min-width:50px;text-align:center;">' + snappedAngle.toFixed(0) + '�</div>';
 
           if (window.orthoGuideState.angleLabel) {
             window.orthoGuideState.angleLabel.setLatLng(L.latLng(midLat, midLng));
@@ -748,7 +981,7 @@ export const PathPlanMap: React.FC<Props> = ({
         if (window.mapVisualization && window.mapVisualization.angleLabel) {
           const midLat = (lastWp.lat + currentLatLngSnapped.lat) / 2;
           const midLng = (lastWp.lon + currentLatLngSnapped.lng) / 2;
-          const labelHtml = '<div style="background:rgba(59,130,246,0.85);color:white;padding:4px 8px;border-radius:4px;font-size:11px;font-weight:600;border:1px solid rgba(59,130,246,0.6);white-space:nowrap;font-family:monospace;display:inline-block;min-width:50px;text-align:center;">' + bearing.toFixed(1) + '°</div>';
+          const labelHtml = '<div style="background:rgba(59,130,246,0.85);color:white;padding:4px 8px;border-radius:4px;font-size:11px;font-weight:600;border:1px solid rgba(59,130,246,0.6);white-space:nowrap;font-family:monospace;display:inline-block;min-width:50px;text-align:center;">' + bearing.toFixed(1) + '�</div>';
 
           if (window.orthoGuideState.angleLabel) {
             window.orthoGuideState.angleLabel.setLatLng(L.latLng(midLat, midLng));
@@ -828,6 +1061,8 @@ export const PathPlanMap: React.FC<Props> = ({
     });
     
     map.on('click', function(e) {
+      // Field move mode: do NOT create waypoints on click
+      if (window.isFieldMoveMode) return;
       // Clear ortho guide when creating new waypoint
       if (window.orthoGuideState) {
         window.orthoGuideState.lastWaypoint = null;
@@ -940,7 +1175,7 @@ export const PathPlanMap: React.FC<Props> = ({
       return R * c;
     }
 
-    // Vincenty distance (WGS84 ellipsoid, ±0.5mm accuracy)
+    // Vincenty distance (WGS84 ellipsoid, �0.5mm accuracy)
     function vincentyDistanceJS(lat1, lon1, lat2, lon2) {
       const a = 6378137.0, f = 1/298.257223563, b = a*(1-f);
       const toRad = d => d * Math.PI / 180;
@@ -1049,14 +1284,14 @@ export const PathPlanMap: React.FC<Props> = ({
 
         // Angle label (offset perpendicular to the line for better visibility) - only show if enabled
         if (window.mapVisualization && window.mapVisualization.angleLabel) {
-          const angleHtml = '<div style="background:rgba(34,197,94,0.92);color:white;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;border:1px solid rgba(34,197,94,0.6);white-space:nowrap;font-family:monospace;display:inline-block;min-width:45px;text-align:center;">' + bearing.toFixed(1) + '°</div>';
+          const angleHtml = '<div style="background:rgba(34,197,94,0.92);color:white;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;border:1px solid rgba(34,197,94,0.6);white-space:nowrap;font-family:monospace;display:inline-block;min-width:45px;text-align:center;">' + bearing.toFixed(1) + '�</div>';
           // Calculate perpendicular offset (rotate 90 degrees) - dynamic based on distance
           const dLat = dragLatLng.lat - prevWp.lat;
           const dLng = dragLatLng.lng - prevWp.lon;
           // Increase offset for short distances to prevent label clash
           const offsetMultiplier = Math.max(0.12, Math.min(0.08, 50 / Math.max(dist, 50)));
-          const perpLat = -dLng * offsetMultiplier;  // Perpendicular component (rotated 90°)
-          const perpLng = dLat * offsetMultiplier;   // Perpendicular component (rotated 90°)
+          const perpLat = -dLng * offsetMultiplier;  // Perpendicular component (rotated 90�)
+          const perpLng = dLat * offsetMultiplier;   // Perpendicular component (rotated 90�)
           const angleOffsetLat = midLat + perpLat;
           const angleOffsetLng = midLng + perpLng;
           if (s.prevAngleLabel) {
@@ -1108,14 +1343,14 @@ export const PathPlanMap: React.FC<Props> = ({
 
         // Angle label (offset perpendicular to the line for better visibility) - only show if enabled
         if (window.mapVisualization && window.mapVisualization.angleLabel) {
-          const angleHtml = '<div style="background:rgba(34,197,94,0.92);color:white;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;border:1px solid rgba(34,197,94,0.6);white-space:nowrap;font-family:monospace;display:inline-block;min-width:45px;text-align:center;">' + bearing.toFixed(1) + '°</div>';
+          const angleHtml = '<div style="background:rgba(34,197,94,0.92);color:white;padding:3px 8px;border-radius:4px;font-size:11px;font-weight:700;border:1px solid rgba(34,197,94,0.6);white-space:nowrap;font-family:monospace;display:inline-block;min-width:45px;text-align:center;">' + bearing.toFixed(1) + '�</div>';
           // Calculate perpendicular offset (rotate 90 degrees) - dynamic based on distance
           const dLat2 = nextWp.lat - dragLatLng.lat;
           const dLng2 = nextWp.lon - dragLatLng.lng;
           // Increase offset for short distances to prevent label clash
           const offsetMultiplier2 = Math.max(0.12, Math.min(0.08, 50 / Math.max(dist, 50)));
-          const perpLat2 = -dLng2 * offsetMultiplier2;  // Perpendicular component (rotated 90°)
-          const perpLng2 = dLat2 * offsetMultiplier2;   // Perpendicular component (rotated 90°)
+          const perpLat2 = -dLng2 * offsetMultiplier2;  // Perpendicular component (rotated 90�)
+          const perpLng2 = dLat2 * offsetMultiplier2;   // Perpendicular component (rotated 90�)
           const angleOffsetLat = midLat + perpLat2;
           const angleOffsetLng = midLng + perpLng2;
           if (s.nextAngleLabel) {
@@ -1260,7 +1495,7 @@ export const PathPlanMap: React.FC<Props> = ({
                             zIndexOffset: 1000,
                         }).addTo(map);
 
-                        roverMarker.bindPopup(\`<strong>Robot</strong><br>Heading: ${heading !== null ? heading.toFixed(1) + '°' : 'N/A'}<br>Lat: ${roverPosition.lat.toFixed(7)}<br>Lon: ${roverPosition.lon.toFixed(7)}\`);
+                        roverMarker.bindPopup(\`<strong>Robot</strong><br>Heading: ${heading !== null ? heading.toFixed(1) + '�' : 'N/A'}<br>Lat: ${roverPosition.lat.toFixed(7)}<br>Lon: ${roverPosition.lon.toFixed(7)}\`);
 
                         // Update roverData for future updates
                         roverData.hasPosition = true;
@@ -1320,7 +1555,7 @@ export const PathPlanMap: React.FC<Props> = ({
     if (!mapReady || !webViewRef.current) return;
 
     // Create a stable key to detect actual changes including manual connections
-    // NOTE: selectedWaypoint intentionally excluded — handled by Effect B (lightweight icon swap)
+    // NOTE: selectedWaypoint intentionally excluded � handled by Effect B (lightweight icon swap)
     const waypointsKey = waypoints.map(wp => `${wp.id}-${wp.lat}-${wp.lon}`).join('|') +
       `|manualMode:${isManualConnectionMode}|manualConns:${manualConnections.join(',')}|connMode:${manualConnectionMode}|pointTool:${activeDrawingTool === 'line'}`;
 
@@ -1436,7 +1671,7 @@ export const PathPlanMap: React.FC<Props> = ({
                                 console.log('[MapDrag] Started dragging from waypoint:', closest.id);
                                 console.log('[MapDrag] Current localConnections:', state.localConnections);
 
-                                // Mirror connectedWaypointsRef from Canvas mode — update locally
+                                // Mirror connectedWaypointsRef from Canvas mode � update locally
                                 // so updateDragVisuals sees it immediately without React roundtrip
                                 if (!state.localConnections.includes(closest.id)) {
                                     state.localConnections.push(closest.id);
@@ -1478,7 +1713,7 @@ export const PathPlanMap: React.FC<Props> = ({
                                 
                                 if (window.dragConnectionState.waypoints && window.dragConnectionState.waypoints.length > 0) {
                                     // Use localConnections (sync, like connectedWaypointsRef in Canvas)
-                                    // NOT connections (stale — only updates after React re-render roundtrip)
+                                    // NOT connections (stale � only updates after React re-render roundtrip)
                                     const conns = window.dragConnectionState.localConnections;
                                     console.log('[MapDrag] Current localConnections:', conns);
 
@@ -1590,7 +1825,7 @@ export const PathPlanMap: React.FC<Props> = ({
 
                     // Mobile: Direct DOM event listeners on the container.
                     // Leaflet does NOT fire touchstart/touchmove/touchend as map events,
-                    // so map.on('touchmove') never fires — this was why drag mode
+                    // so map.on('touchmove') never fires � this was why drag mode
                     // only worked as tap (startDrag ran from synthetic mousedown,
                     // but updateDragVisuals never ran during continuous finger movement).
                     var container = map.getContainer();
@@ -1634,7 +1869,7 @@ export const PathPlanMap: React.FC<Props> = ({
                         setTimeout(clearDragVisuals, 800);
                     });
                     
-                    console.log('[MapDrag] ✅ All drag event listeners registered successfully');
+                    console.log('[MapDrag] ? All drag event listeners registered successfully');
                     console.log('[MapDrag] - Desktop: mousemove, mousedown, mouseup');
                     console.log('[MapDrag] - Mobile: touchstart, touchmove, touchend on container');
                 }
@@ -1649,8 +1884,8 @@ export const PathPlanMap: React.FC<Props> = ({
                     console.log('[MapDrag] Map dragging ENABLED for', connectionMode, 'mode');
                 }
 
-                // FIX 1: Manual connection mode — full rebuild (different icons/polylines needed)
-                // Normal mode — diff engine (add/remove/move only changed markers)
+                // FIX 1: Manual connection mode � full rebuild (different icons/polylines needed)
+                // Normal mode � diff engine (add/remove/move only changed markers)
                 if (isManualMode) {
                     // Full rebuild for manual connection mode (icon state depends on connection list)
                     waypointMarkers.forEach(function(m) { map.removeLayer(m); });
@@ -1715,7 +1950,7 @@ export const PathPlanMap: React.FC<Props> = ({
                         waypointMarkers.push(marker);
                     });
                 } else {
-                    // FIX 1: Normal mode — diff engine or chunked initial load
+                    // FIX 1: Normal mode � diff engine or chunked initial load
                     if (markerRegistry.size === 0 && newWaypoints.length > 50) {
                         chunkedLoad(newWaypoints);
                     } else {
@@ -1744,7 +1979,7 @@ export const PathPlanMap: React.FC<Props> = ({
     webViewRef.current.injectJavaScript(updateWaypointsScript);
   }, [waypoints, mapReady, isManualConnectionMode, manualConnections, manualConnectionMode, activeDrawingTool]);
 
-  // Effect B — Lightweight selection-only icon swap
+  // Effect B � Lightweight selection-only icon swap
   // Fires ONLY when selectedWaypoint changes. Does NOT rebuild markers.
   // Two icon swaps: deselect previous, select next. No forEach, no polyline rebuild.
   useEffect(() => {
@@ -1805,10 +2040,10 @@ export const PathPlanMap: React.FC<Props> = ({
 
     // Debug log to verify updates are being processed (10% sample rate to avoid spam)
     if (Math.random() < 0.1) {
-      console.log('[PathPlanMap] ✦ Updating rover position:', {
+      console.log('[PathPlanMap] ? Updating rover position:', {
         lat: roverPosition.lat.toFixed(7),
         lon: roverPosition.lon.toFixed(7),
-        heading: heading !== null ? heading.toFixed(1) + '°' : 'N/A'
+        heading: heading !== null ? heading.toFixed(1) + '�' : 'N/A'
       });
     }
 
@@ -1903,6 +2138,22 @@ export const PathPlanMap: React.FC<Props> = ({
       webViewRef.current.injectJavaScript(disableScript);
     }
   }, [isDrawingMode, drawSettings, mapReady]);
+
+  // Toggle field move mode in Leaflet
+  useEffect(() => {
+    if (!mapReady || !webViewRef.current) return;
+    const isMoveField = activeDrawingTool === 'move-field';
+    const script = `
+      if (${isMoveField}) {
+        if (typeof window.activateFieldMoveMode === 'function') window.activateFieldMoveMode();
+      } else {
+        if (typeof window.deactivateFieldMoveMode === 'function') window.deactivateFieldMoveMode();
+      }
+      true;
+    `;
+    webViewRef.current.injectJavaScript(script);
+    setIsFieldMoveActive(isMoveField);
+  }, [activeDrawingTool, mapReady]);
 
   // Handle map visualization toggle changes
   useEffect(() => {
@@ -2136,7 +2387,7 @@ export const PathPlanMap: React.FC<Props> = ({
             } else if (message.type === 'waypointDrag') {
               onWaypointDrag?.(message.id, { latitude: message.lat, longitude: message.lng });
             } else if (message.type === 'waypointDragged') {
-              // FIX 2: drag-on-demand dragend — same handler as waypointDrag
+              // FIX 2: drag-on-demand dragend � same handler as waypointDrag
               onWaypointDrag?.(message.id, { latitude: message.lat, longitude: message.lon });
             } else if (message.type === 'waypointContextMenu') {
               // Suppress context menu entirely in measure mode
@@ -2153,6 +2404,9 @@ export const PathPlanMap: React.FC<Props> = ({
               if (coords.length > 0) {
                 onDrawingComplete?.(coords);
               }
+            } else if (message.type === 'fieldMoveLocked') {
+              onFieldMoveLocked?.(message.dLat, message.dLng);
+              setIsFieldMoveActive(false);
             } else if (message.type === 'TOGGLE_FULLSCREEN') {
               onToggleFullscreen?.();
             }
@@ -2263,9 +2517,9 @@ export const PathPlanMap: React.FC<Props> = ({
           {...measurePanResponderRef.current?.panHandlers}
         >
           <View style={styles.measureHeader}>
-            <Text style={styles.measureTitle}>⬡ MEASURE</Text>
+            <Text style={styles.measureTitle}>? MEASURE</Text>
             <TouchableOpacity onPress={onMeasureClear} style={styles.measureClearBtn}>
-              <Text style={styles.measureClearText}>✕</Text>
+              <Text style={styles.measureClearText}>?</Text>
             </TouchableOpacity>
           </View>
           {measurePoints.map((pt, idx) => (
@@ -2293,10 +2547,162 @@ export const PathPlanMap: React.FC<Props> = ({
               </View>
               <View style={styles.measureResultRow}>
                 <Text style={styles.measureResultLabel}>Heading</Text>
-                <Text style={styles.measureResultValue}>{measureResult.heading.toFixed(1)}°</Text>
+                <Text style={styles.measureResultValue}>{measureResult.heading.toFixed(1)}�</Text>
               </View>
             </View>
           )}
+        </View>
+      )}
+      {/* Field Move UI Overlay */}
+      {isFieldMoveActive && (
+         <View style={styles.fieldMoveUIRoot} pointerEvents="box-none">
+           {/* Viewport Center Point (Fixed Crosshair) */}
+          <View style={styles.viewportCenterPoint}>
+            <View style={styles.centerDotInner} />
+            <View style={styles.centerDotOuter} />
+          </View>
+
+           {/* Draggable Control Bar */}
+           <Animated.View 
+             ref={panelRef}
+             onLayout={(e) => {
+               const { width, height } = e.nativeEvent.layout;
+               // Only set if we haven't already captured dimensions
+               if (panelDimensions.width === 0 || panelDimensions.height === 0) {
+                 setPanelDimensions({ width, height });
+               }
+             }}
+             style={[
+               styles.fieldMoveControls,
+               { transform: pan.getTranslateTransform() },
+               isCollapsed && styles.fieldMoveControlsCollapsed
+             ]}
+             {...moveFieldPanResponder.panHandlers}
+            >
+             {!isCollapsed ? (
+               <View style={styles.controlsInner}>
+                 <View style={styles.manualInputRow}>
+                    <View style={styles.inputWrapper}>
+                      <Text style={styles.inputLabel}>LATITUDE</Text>
+                    <TextInput
+                      style={styles.manualCoordInput}
+                      placeholder="0.000000"
+                      placeholderTextColor="rgba(255,255,255,0.3)"
+                      keyboardType="numeric"
+                      value={manualLat}
+                      onChangeText={setManualLat}
+                    />
+                  </View>
+                  <View style={styles.inputWrapper}>
+                    <Text style={styles.inputLabel}>LONGITUDE</Text>
+                    <TextInput
+                      style={styles.manualCoordInput}
+                      placeholder="0.000000"
+                      placeholderTextColor="rgba(255,255,255,0.3)"
+                      keyboardType="numeric"
+                      value={manualLon}
+                      onChangeText={setManualLon}
+                    />
+                  </View>
+                  <TouchableOpacity 
+                    style={styles.applyManualBtn}
+                    onPress={() => {
+                      const lat = parseFloat(manualLat);
+                      const lon = parseFloat(manualLon);
+                      if (isNaN(lat) || isNaN(lon)) {
+                        Alert.alert('Invalid Input', 'Please enter valid coordinates.');
+                        return;
+                      }
+                      webViewRef.current?.injectJavaScript(`
+                        (function() {
+                           var target = { lat: ${lat}, lng: ${lon} };
+                           var center = getWaypointCenter(window.currentWaypoints);
+                           var dLat = target.lat - center.lat;
+                           var dLng = target.lng - center.lng;
+                           window.ReactNativeWebView.postMessage(JSON.stringify({
+                             type: 'fieldMoveLocked',
+                             dLat: dLat,
+                             dLng: dLng
+                           }));
+                        })(); true;
+                      `);
+                    }}
+                  >
+                    <MaterialCommunityIcons name="check-bold" size={18} color="#fff" />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.actionButtonsRow}>
+                  <TouchableOpacity
+                    style={styles.lockBtnNew}
+                    onPress={() => {
+                      webViewRef.current?.injectJavaScript(`
+                        (function() {
+                          var delta = window.getFieldMoveDelta ? window.getFieldMoveDelta() : { dLat: 0, dLng: 0 };
+                          window.ReactNativeWebView.postMessage(JSON.stringify({
+                            type: 'fieldMoveLocked',
+                            dLat: delta.dLat,
+                            dLng: delta.dLng
+                          }));
+                          if (window.deactivateFieldMoveMode) window.deactivateFieldMoveMode();
+                        })();
+                        true;
+                      `);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialCommunityIcons name="lock-check" size={20} color="#fff" />
+                    <Text style={styles.lockBtnText}>LOCK POSITION</Text>
+                  </TouchableOpacity>
+
+                   <TouchableOpacity
+                     style={styles.collapseToggleBtn}
+                     onPress={() => {
+                       startCollapseAnimation();
+                       setIsCollapsed(true);
+                     }}
+                   >
+                     <MaterialCommunityIcons 
+                       name={
+                         dockSide === 'top' ? 'chevron-up' :
+                         dockSide === 'bottom' ? 'chevron-down' :
+                         dockSide === 'left' ? 'chevron-left' : 'chevron-right'
+                       } 
+                       size={24} 
+                       color="#fff" 
+                     />
+                   </TouchableOpacity>
+                  </View>
+                </View>
+              ) : null}
+            </Animated.View>
+
+            {/* Expand Handle � stays on screen when bar is collapsed */}
+           {isCollapsed && (
+             <TouchableOpacity
+               onPress={() => {
+                 startExpandAnimation();
+                 setIsCollapsed(false);
+               }}
+               style={[
+                 styles.expandHandle,
+                 dockSide === 'top' && styles.expandHandleTop,
+                 dockSide === 'bottom' && styles.expandHandleBottom,
+                 dockSide === 'left' && styles.expandHandleLeft,
+                 dockSide === 'right' && styles.expandHandleRight,
+               ]}
+             >
+               <MaterialCommunityIcons 
+                 name={
+                   dockSide === 'top' ? 'chevron-down' :
+                   dockSide === 'bottom' ? 'chevron-up' :
+                   dockSide === 'left' ? 'chevron-right' : 'chevron-left'
+                 } 
+                 size={24} 
+                 color="#f59e0b" 
+               />
+             </TouchableOpacity>
+           )}
         </View>
       )}
     </View>
@@ -2444,4 +2850,169 @@ const styles = StyleSheet.create({
     color: '#f59e0b',
     fontFamily: 'monospace',
   },
-});
+  fieldMoveUIRoot: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 1000,
+    pointerEvents: 'box-none',
+  },
+  viewportCenterPoint: {
+    width: 40,
+    height: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  centerDotInner: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#f59e0b',
+    zIndex: 2,
+    borderWidth: 1,
+    borderColor: '#fff',
+  },
+  centerDotOuter: {
+    position: 'absolute',
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 2,
+    borderColor: '#f59e0b',
+    borderStyle: 'dashed',
+    opacity: 0.8,
+  },
+   fieldMoveControls: {
+     position: 'absolute',
+     bottom: 40,
+     backgroundColor: 'rgba(15, 23, 42, 0.95)',
+     borderRadius: 20,
+     padding: 16,
+     width: '90%',
+     maxWidth: 400,
+     borderWidth: 1,
+     borderColor: 'rgba(255, 255, 255, 0.1)',
+     shadowColor: '#000',
+     shadowOffset: { width: 0, height: 10 },
+     shadowOpacity: 0.5,
+     shadowRadius: 15,
+     elevation: 10,
+     gap: 12,
+   },
+   fieldMoveControlsCollapsed: {
+     // When collapsed, we position the panel at the edge based on dockSide
+     // The actual positioning is handled by the animated pan value
+     // This style ensures the panel maintains its dimensions
+     width: '90%',
+     maxWidth: 400,
+   },
+  manualInputRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  inputWrapper: {
+    flex: 1,
+    gap: 4,
+  },
+  inputLabel: {
+    color: 'rgba(255, 255, 255, 0.5)',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  manualCoordInput: {
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  applyManualBtn: {
+    width: 40,
+    height: 40,
+    backgroundColor: colors.blueBtn,
+    borderRadius: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  actionButtonsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  lockBtnNew: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: '#f59e0b',
+    borderRadius: 12,
+    paddingVertical: 12,
+    shadowColor: '#f59e0b',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+  },
+  cancelBtnIcon: {
+    width: 48,
+    height: 48,
+    backgroundColor: 'rgba(239, 68, 68, 0.2)',
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(239, 68, 68, 0.4)',
+  },
+   lockBtnText: {
+     color: '#fff',
+     fontSize: 14,
+     fontWeight: '900',
+     letterSpacing: 1,
+   },
+
+   // ?? EXPAND HANDLE ??
+   expandHandle: {
+     position: 'absolute',
+     width: 40,
+     height: 40,
+     borderRadius: 20,
+     backgroundColor: 'rgba(15, 23, 42, 0.95)',
+     borderWidth: 1.5,
+     borderColor: 'rgba(245, 158, 11, 0.5)',
+     justifyContent: 'center',
+     alignItems: 'center',
+     shadowColor: '#000',
+     shadowOffset: { width: 0, height: -2 },
+     shadowOpacity: 0.3,
+     shadowRadius: 6,
+     elevation: 6,
+   },
+   expandHandleTop: {
+     top: 12,
+     left: '50%',
+     marginLeft: -20,
+   },
+   expandHandleBottom: {
+     bottom: 12,
+     left: '50%',
+     marginLeft: -20,
+   },
+   expandHandleLeft: {
+     left: 12,
+     top: '50%',
+     marginTop: -20,
+     borderRadius: 12,
+   },
+   expandHandleRight: {
+     right: 12,
+     top: '50%',
+     marginTop: -20,
+     borderRadius: 12,
+   },
+ });

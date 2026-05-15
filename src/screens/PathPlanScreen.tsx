@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
-import { View, StyleSheet, SafeAreaView, StatusBar, Alert, Modal, ScrollView, TouchableOpacity, Text } from 'react-native';
+import { View, StyleSheet, SafeAreaView, StatusBar, Alert, Modal, ScrollView, TouchableOpacity, Text, ActivityIndicator } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LegendList } from '@legendapp/list';
 import { colors } from '../theme/colors';
@@ -19,6 +19,8 @@ import { ReverseWaypointsDialog } from '../components/pathplan/ReverseWaypointsD
 import { CornerExtensionDialog } from '../components/pathplan/CornerExtensionDialog';
 import { SolarTableDialog } from '../components/pathplan/SolarTableDialog';
 import { TemplateManagerDialog } from '../components/pathplan/TemplateManagerDialog';
+import { DXFTemplateDialog } from '../components/pathplan/DXFTemplateDialog';
+import { FieldGeneratorDialog } from '../components/pathplan/FieldGeneratorDialog';
 import { detectCorners, generateCornerExtensionWaypoints, DEFAULT_EXTENSION_OPTIONS, CornerExtensionOptions } from '../utils/cornerExtension';
 import { ManualMapConnection } from '../components/pathplan/ManualMapConnection';
 import { ManualConnectionChoice } from '../components/pathplan/ManualConnectionChoice';
@@ -317,8 +319,13 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
   const [showCornerExtensionDialog, setShowCornerExtensionDialog] = useState(false);
   const [showSolarTableDialog, setShowSolarTableDialog] = useState(false);
   const [showTemplateManager, setShowTemplateManager] = useState(false);
+  const [showDXFTemplates, setShowDXFTemplates] = useState(false);
+  const [showFieldGenerator, setShowFieldGenerator] = useState(false);
+  const [dxfVisibleLayers, setDxfVisibleLayers] = useState<string[] | null>(null);
   const [isDrawingMode, setIsDrawingMode] = useState(false);
   const [homePosition, setHomePosition] = useState<{ lat: number; lng: number } | null>(null);
+  const [fieldMoveOffset, setFieldMoveOffset] = useState<{ lat: number; lng: number }>({ lat: 0, lng: 0 });
+  const [isFieldMoveMode, setIsFieldMoveMode] = useState(false);
 
   // Measure tool state
   const [measurePoints, setMeasurePoints] = useState<{ lat: number; lon: number; seq: number; waypointId?: number }[]>([]);
@@ -676,7 +683,7 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
     setMissionWaypoints(updatedWaypoints);
   }, [missionWaypoints, setMissionWaypoints]);
 
-  const handleAddWaypoints = (coords: { latitude: number; longitude: number }[]) => {
+  const handleAddWaypoints = (coords: { latitude: number; longitude: number }[], altitude?: number) => {
     // Block adding waypoints when manual connection overlay is open
     if (showManualConnectionCanvas || isConnectingPath) {
       return;
@@ -687,29 +694,44 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
       return;
     }
 
-    const newWaypoints = coords.map((coord, index) => {
-      const newId = waypoints.length + index + 1;
-      const lastWp = index === 0 && waypoints.length > 0 ? waypoints[waypoints.length - 1] : null;
-      const prevWp = index > 0 ? { lat: coords[index - 1].latitude, lon: coords[index - 1].longitude } : lastWp;
+    const newWaypoints: PathPlanWaypoint[] = [];
+    let lastValidWp: { lat: number; lon: number } | null = waypoints.length > 0 ? waypoints[waypoints.length - 1] : null;
+    let wpId = waypoints.length + 1;
+    const targetAlt = altitude ?? 0.0;
 
-      const dist = prevWp
+    coords.forEach((coord) => {
+      // Handle separator (pen lift)
+      if (isNaN(coord.latitude) || isNaN(coord.longitude)) {
+        lastValidWp = null;
+        return;
+      }
+
+      const dist = lastValidWp
         ? vincentyDistance(
-          { lat: prevWp.lat, lon: prevWp.lon },
+          { lat: lastValidWp.lat, lon: lastValidWp.lon },
           { lat: coord.latitude, lon: coord.longitude }
         )
         : 0;
 
-      return {
-        id: newId,
+      newWaypoints.push({
+        id: wpId++,
         lat: coord.latitude,
         lon: coord.longitude,
-        alt: 50.0,
+        alt: targetAlt,
         distance: dist,
         block: 'AUTO',
         row: 'SHAPE',
-        pile: String(newId),
-      };
+        pile: String(wpId - 1),
+        mark: lastValidWp !== null, // Enable marking if continuing a line
+      });
+
+      lastValidWp = { lat: coord.latitude, lon: coord.longitude };
     });
+
+    if (newWaypoints.length === 0) {
+      Alert.alert('Invalid Points', 'No valid coordinates found in the selection.');
+      return;
+    }
 
     if (DEBUG_LOG) console.log('[PathPlan] Adding', newWaypoints.length, 'waypoints from drawing tool');
     recordAndApply([...waypoints, ...newWaypoints]);
@@ -776,6 +798,25 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
     recordAndApply([...waypoints, ...newWaypoints]);
     Alert.alert('Text Path Created', `${newWaypoints.length} marking points generated for "${text}"`);
   };
+
+  // Field Move: apply accumulated offset to all waypoints and lock position
+  const handleFieldMoveLocked = useCallback((dLat: number, dLng: number) => {
+    if (dLat === 0 && dLng === 0) {
+      setIsFieldMoveMode(false);
+      return;
+    }
+    const moved = waypoints.map((wp) => ({
+      ...wp,
+      lat: wp.lat + dLat,
+      lon: wp.lon + dLng,
+      distance: 0,
+    }));
+    const withDistances = calculateDistances(moved);
+    recordAndApply(withDistances);
+    setFieldMoveOffset({ lat: 0, lng: 0 });
+    setIsFieldMoveMode(false);
+    Alert.alert('Position Locked', 'All field points moved to new location.');
+  }, [waypoints, recordAndApply]);
 
   // Handle freehand drawing completion from DrawingCanvas
   const handleDrawingComplete = (coords: { latitude: number; longitude: number }[]) => {
@@ -1120,6 +1161,14 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
     cadAlignment.loadDXF(content);
     setIsCADMode(true);
   };
+
+  const handleDXFTemplateLoad = useCallback((content: string, fileName: string, _visibleLayers: string[]) => {
+    if (DEBUG_LOG) console.log('[PathPlan] DXF template loaded:', fileName);
+    setDxfVisibleLayers(null); // Clear specific layer filtering, use category checkboxes instead
+    setShowDXFTemplates(false);
+    cadAlignment.loadDXF(content, null);
+    setIsCADMode(true);
+  }, [cadAlignment]);
 
   const calculateDistances = (waypoints: PathPlanWaypoint[], useFast = true): PathPlanWaypoint[] => {
     // Haversine is ~5-10x faster than Vincenty with <0.5% error.
@@ -1834,6 +1883,7 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
     // Exit CAD mode
     setIsCADMode(false);
     cadAlignment.reset();
+    setDxfVisibleLayers(null);
     setGpsInputA({ lat: '', lon: '' });
     setGpsInputB({ lat: '', lon: '' });
   };
@@ -1866,142 +1916,157 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
       <Modal visible={isCADMode} transparent animationType="slide" onRequestClose={handleCancelCADMode}>
         <View style={cadStyles.modalOverlay}>
           <View style={cadStyles.modalContent}>
-            {/* Header */}
+            {/* 1. FIXED HEADER */}
             <View style={cadStyles.header}>
-              <MaterialCommunityIcons name="vector-polyline" size={24} color={colors.cyan} />
-              <Text style={cadStyles.headerTitle}>CAD Georeferencing</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <MaterialCommunityIcons name="vector-polyline" size={24} color={colors.cyan} />
+                <Text style={cadStyles.headerTitle}>CAD Georeferencing</Text>
+              </View>
               <TouchableOpacity onPress={handleCancelCADMode} style={cadStyles.closeButton}>
                 <MaterialCommunityIcons name="close" size={20} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            {/* Error State */}
-            {state === 'error' && errorMessage && (
-              <View style={cadStyles.errorBox}>
-                <MaterialCommunityIcons name="alert-circle" size={20} color={colors.red} />
-                <Text style={cadStyles.errorText}>{errorMessage}</Text>
-                <TouchableOpacity style={cadStyles.errorRetryButton} onPress={handleCancelCADMode}>
-                  <Text style={cadStyles.errorRetryText}>Back to Map</Text>
-                </TouchableOpacity>
-              </View>
-            )}
+            {/* 2. SCROLLABLE CONTENT */}
+            <ScrollView 
+              style={{ flex: 1 }}
+              contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* Error State */}
+              {state === 'error' && errorMessage && (
+                <View style={cadStyles.errorBox}>
+                  <MaterialCommunityIcons name="alert-circle" size={20} color={colors.red} />
+                  <Text style={cadStyles.errorText}>{errorMessage}</Text>
+                  <TouchableOpacity style={cadStyles.errorRetryButton} onPress={handleCancelCADMode}>
+                    <Text style={cadStyles.errorRetryText}>Back to Map</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
 
-            {/* CAD Canvas — shown when model is loaded */}
-            {state !== 'idle' && state !== 'error' && cadModel && (
-              <CADAlignmentCanvas
-                model={cadModel}
-                onPointsSelected={(cadA, cadB) => {
-                  cadAlignment.setCADPoints(cadA, cadB);
-                  setShowGPSInput(true);
-                }}
-                onCancel={handleCancelCADMode}
-              />
-            )}
-
-            {/* Quick Align — auto-place using rover position + North */}
-            {state === 'cad_loaded' && cadModel && (
-              <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 8 }}>
-                <TouchableOpacity
-                  style={[cadStyles.gpsComputeButton, { flexDirection: 'row', alignItems: 'center', gap: 6 }]}
-                  onPress={() => {
-                    const roverLat = telemetry?.global?.lat ?? 0;
-                    const roverLon = telemetry?.global?.lon ?? 0;
-                    cadAlignment.autoAlign({ lat: roverLat, lon: roverLon });
-                    setShowGPSInput(false);
-                  }}
-                >
-                  <MaterialCommunityIcons name="crosshairs-gps" size={18} color={colors.text} />
-                  <Text style={cadStyles.gpsComputeText}>Quick Align (Rover Position)</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* GPS Input Dialog */}
-            {showGPSInput && (
-              <View style={cadStyles.gpsInputContainer}>
-                <Text style={cadStyles.sectionTitle}>Enter GPS Reference Points</Text>
-
-                {/* Point A */}
-                <View style={cadStyles.gpsRow}>
-                  <Text style={cadStyles.gpsLabel}>Point A — Lat:</Text>
-                  <TouchableOpacity
-                    style={cadStyles.gpsInput}
-                    onPress={() => {
-                      // Use current rover position as default
-                      const curLat = telemetry?.global?.lat?.toFixed(6) ?? '';
-                      const curLon = telemetry?.global?.lon?.toFixed(6) ?? '';
-                      setGpsInputA(prev => ({ ...prev, lat: curLat }));
+              {/* Step 1: CAD Drawing & Point Selection */}
+              {state !== 'idle' && state !== 'error' && cadModel && (
+                <View style={cadStyles.section}>
+                  <Text style={cadStyles.sectionTitle}>1. SELECT CAD REFERENCE POINTS</Text>
+                  <CADAlignmentCanvas
+                    model={cadModel}
+                    onPointsSelected={(cadA, cadB) => {
+                      cadAlignment.setCADPoints(cadA, cadB);
+                      setShowGPSInput(true);
                     }}
-                  >
-                    <Text style={cadStyles.gpsInputText}>{gpsInputA.lat || 'tap to use current'}</Text>
-                  </TouchableOpacity>
-                  <Text style={cadStyles.gpsLabel}>Lon:</Text>
-                  <TouchableOpacity
-                    style={cadStyles.gpsInput}
-                    onPress={() => {
-                      const curLon = telemetry?.global?.lon?.toFixed(6) ?? '';
-                      setGpsInputA(prev => ({ ...prev, lon: curLon }));
-                    }}
-                  >
-                    <Text style={cadStyles.gpsInputText}>{gpsInputB.lon || 'tap to use current'}</Text>
-                  </TouchableOpacity>
+                    onCancel={handleCancelCADMode}
+                    visibleLayers={dxfVisibleLayers}
+                  />
                 </View>
+              )}
 
-                {/* Point B */}
-                <View style={cadStyles.gpsRow}>
-                  <Text style={cadStyles.gpsLabel}>Point B — Lat:</Text>
-                  <TouchableOpacity style={cadStyles.gpsInput} onPress={() => {}}>
-                    <Text style={cadStyles.gpsInputText}>{gpsInputB.lat || 'enter value'}</Text>
-                  </TouchableOpacity>
-                  <Text style={cadStyles.gpsLabel}>Lon:</Text>
-                  <TouchableOpacity style={cadStyles.gpsInput} onPress={() => {}}>
-                    <Text style={cadStyles.gpsInputText}>{gpsInputB.lon || 'enter value'}</Text>
-                  </TouchableOpacity>
+              {/* Step 2: GPS Input OR Quick Align */}
+              {(state === 'cad_loaded' || showGPSInput) && cadModel && (
+                <View style={cadStyles.section}>
+                  <Text style={cadStyles.sectionTitle}>2. DEFINE GEOGRAPHIC LOCATION</Text>
+                  
+                  {/* Quick Align Option */}
+                  {state === 'cad_loaded' && (
+                    <TouchableOpacity
+                      style={[cadStyles.gpsComputeButton, { marginBottom: 12, backgroundColor: 'rgba(59, 130, 246, 0.15)', borderWidth: 1, borderColor: colors.blueBtn }]}
+                      onPress={() => {
+                        const roverLat = telemetry?.global?.lat ?? 0;
+                        const roverLon = telemetry?.global?.lon ?? 0;
+                        cadAlignment.autoAlign({ lat: roverLat, lon: roverLon });
+                        setShowGPSInput(false);
+                      }}
+                    >
+                      <MaterialCommunityIcons name="crosshairs-gps" size={20} color={colors.blueBtn} />
+                      <Text style={[cadStyles.gpsComputeText, { color: colors.blueBtn }]}>Quick Align to Rover Position</Text>
+                    </TouchableOpacity>
+                  )}
+
+                  {/* Manual GPS Input Dialog */}
+                  {showGPSInput && (
+                    <View style={cadStyles.gpsInputContainer}>
+                      {/* Point A */}
+                      <View style={cadStyles.gpsRow}>
+                        <Text style={cadStyles.gpsLabel}>POINT A</Text>
+                        <TouchableOpacity
+                          style={cadStyles.gpsInput}
+                          onPress={() => {
+                            const curLat = telemetry?.global?.lat?.toFixed(6) ?? '';
+                            setGpsInputA(prev => ({ ...prev, lat: curLat }));
+                          }}
+                        >
+                          <Text style={cadStyles.gpsInputText}>{gpsInputA.lat || 'Lat (tap for current)'}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={cadStyles.gpsInput}
+                          onPress={() => {
+                            const curLon = telemetry?.global?.lon?.toFixed(6) ?? '';
+                            setGpsInputA(prev => ({ ...prev, lon: curLon }));
+                          }}
+                        >
+                          <Text style={cadStyles.gpsInputText}>{gpsInputA.lon || 'Lon (tap for current)'}</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {/* Point B */}
+                      <View style={cadStyles.gpsRow}>
+                        <Text style={cadStyles.gpsLabel}>POINT B</Text>
+                        <TouchableOpacity style={cadStyles.gpsInput} onPress={() => { }}>
+                          <Text style={cadStyles.gpsInputText}>{gpsInputB.lat || 'Enter Latitude'}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={cadStyles.gpsInput} onPress={() => { }}>
+                          <Text style={cadStyles.gpsInputText}>{gpsInputB.lon || 'Enter Longitude'}</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <TouchableOpacity style={cadStyles.gpsComputeButton} onPress={handleGPSSubmit}>
+                        <MaterialCommunityIcons name="calculator" size={20} color="#fff" />
+                        <Text style={cadStyles.gpsComputeText}>Compute Alignment</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
+              )}
 
-                <View style={cadStyles.gpsButtons}>
-                  <TouchableOpacity style={cadStyles.gpsComputeButton} onPress={handleGPSSubmit}>
-                    <Text style={cadStyles.gpsComputeText}>Compute Alignment</Text>
-                  </TouchableOpacity>
+              {/* Step 3: Result & Apply */}
+              {state === 'computed' && computedWaypoints && (
+                <View style={cadStyles.section}>
+                  <Text style={cadStyles.sectionTitle}>3. REVIEW & APPLY</Text>
+                  <View style={cadStyles.resultBox}>
+                    <MaterialCommunityIcons name="check-circle" size={32} color="#4ADE80" />
+                    <View>
+                      <Text style={cadStyles.resultTitle}>Alignment Successful</Text>
+                      <Text style={cadStyles.resultCount}>{computedWaypoints.length} waypoints generated</Text>
+                    </View>
+
+                    <View style={cadStyles.resultActions}>
+                      <TouchableOpacity style={cadStyles.applyButton} onPress={handleApplyCADAlignment}>
+                        <MaterialCommunityIcons name="check" size={20} color="#fff" />
+                        <Text style={cadStyles.applyButtonText}>Apply to Map</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={cadStyles.retryButton} onPress={() => {
+                        cadAlignment.reset();
+                        setShowGPSInput(false);
+                        setIsCADMode(false);
+                        if (cadAlignment.cadModel) {
+                          cadAlignment.loadDXF(JSON.stringify(cadAlignment.cadModel));
+                        }
+                      }}>
+                        <Text style={cadStyles.retryText}>Discard</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
                 </View>
-              </View>
-            )}
+              )}
 
-            {/* Computed Result — show waypoint count and apply button */}
-            {state === 'computed' && computedWaypoints && (
-              <View style={cadStyles.resultBox}>
-                <MaterialCommunityIcons name="check-circle" size={28} color={colors.green} />
-                <Text style={cadStyles.resultTitle}>Alignment Complete</Text>
-                <Text style={cadStyles.resultCount}>{computedWaypoints.length} waypoints generated</Text>
-
-                <View style={cadStyles.resultActions}>
-                  <TouchableOpacity style={cadStyles.applyButton} onPress={handleApplyCADAlignment}>
-                    <MaterialCommunityIcons name="check" size={18} color={colors.text} />
-                    <Text style={cadStyles.applyButtonText}>Apply to Map</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={cadStyles.retryButton} onPress={() => {
-                    cadAlignment.reset();
-                    setShowGPSInput(false);
-                    setIsCADMode(false);
-                    // Re-load the DXF
-                    if (cadAlignment.cadModel) {
-                      // Reset to just CAD loaded state
-                      cadAlignment.loadDXF(JSON.stringify(cadAlignment.cadModel));
-                    }
-                  }}>
-                    <Text style={cadStyles.retryText}>Start Over</Text>
-                  </TouchableOpacity>
+              {/* Loading state */}
+              {state === 'idle' && (
+                <View style={cadStyles.loadingBox}>
+                  <ActivityIndicator size="large" color={colors.accent} />
+                  <Text style={cadStyles.loadingText}>INITIALIZING CAD ENGINE...</Text>
                 </View>
-              </View>
-            )}
-
-            {/* Idle / Loading state */}
-            {state === 'idle' && (
-              <View style={cadStyles.loadingBox}>
-                <MaterialCommunityIcons name="loading" size={24} color={colors.yellow} />
-                <Text style={cadStyles.loadingText}>Loading CAD drawing...</Text>
-              </View>
-            )}
+              )}
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -2037,6 +2102,7 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
               measureResult={measureResult}
               onMeasureClear={() => { setMeasurePoints([]); setMeasureResult(null); }}
               onMeasureWaypointSelect={handleMeasureWaypointSelect}
+              onFieldMoveLocked={handleFieldMoveLocked}
               isVisible={isVisible}
             />
           </View>
@@ -2059,6 +2125,8 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
                   onShowCornerExtension={() => setShowCornerExtensionDialog(true)}
                   onShowSolarTableTool={() => setShowSolarTableDialog(true)}
                   onShowTemplateManager={() => setShowTemplateManager(true)}
+                  onShowDXFTemplates={() => setShowDXFTemplates(true)}
+                  onShowFieldGenerator={() => setShowFieldGenerator(true)}
                   canUndo={canUndo}
                   canRedo={canRedo}
                   onUndo={undo}
@@ -2115,8 +2183,9 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
                   measureResult={measureResult}
                   onMeasureClear={() => { setMeasurePoints([]); setMeasureResult(null); }}
               onMeasureWaypointSelect={handleMeasureWaypointSelect}
-                  isVisible={isVisible}
-                />
+              onFieldMoveLocked={handleFieldMoveLocked}
+              isVisible={isVisible}
+            />
               </View>
             </View>
 
@@ -2617,6 +2686,21 @@ export default function PathPlanScreen({ isVisible = true }: PathPlanScreenProps
         }
       />
 
+      {/* DXF Template Dialog */}
+      <DXFTemplateDialog
+        visible={showDXFTemplates}
+        onClose={() => setShowDXFTemplates(false)}
+        onLoadTemplate={handleDXFTemplateLoad}
+      />
+
+      <FieldGeneratorDialog
+        visible={showFieldGenerator}
+        onClose={() => setShowFieldGenerator(false)}
+        onGenerate={handleAddWaypoints}
+        onShowDXFTemplates={() => setShowDXFTemplates(true)}
+        defaultCenter={roverPosition ? { lat: roverPosition.lat, lng: roverPosition.lng, alt: 0 } : undefined}
+      />
+
       {/* Text Annotation Dialog */}
       <TextAnnotationDialog
         visible={showTextDialog}
@@ -2909,168 +2993,214 @@ const styles = StyleSheet.create({
 const cadStyles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: colors.background + 'EE',
+    backgroundColor: 'rgba(5, 10, 24, 0.85)',
     justifyContent: 'center',
-    padding: 16,
+    alignItems: 'center',
+    padding: 30,
   },
   modalContent: {
-    backgroundColor: colors.surface,
-    borderRadius: 16,
-    padding: 16,
-    maxHeight: '90%',
+    backgroundColor: '#0F172A',
+    borderRadius: 24,
+    padding: 24,
+    width: '94%',
+    maxWidth: 880,
+    flex: 0.9, // Take 90% of available height
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.5,
+    shadowRadius: 16,
+    elevation: 20,
+    overflow: 'hidden',
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
+    gap: 14,
+    marginBottom: 20,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.05)',
   },
   headerTitle: {
     flex: 1,
-    fontSize: 18,
-    fontWeight: '700',
-    color: colors.text,
-    fontFamily: 'monospace',
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#F8FAFC',
+    letterSpacing: 1,
+    textTransform: 'uppercase',
   },
   closeButton: {
-    padding: 4,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   errorBox: {
-    backgroundColor: colors.red + '15',
-    borderRadius: 8,
-    padding: 12,
+    backgroundColor: 'rgba(239, 68, 68, 0.1)',
+    borderRadius: 12,
+    padding: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginBottom: 12,
+    gap: 12,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.2)',
   },
   errorText: {
     flex: 1,
-    color: colors.red,
-    fontFamily: 'monospace',
-    fontSize: 12,
+    color: '#FCA5A5',
+    fontSize: 13,
+    fontWeight: '600',
   },
   errorRetryButton: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
     backgroundColor: colors.redBtn,
-    borderRadius: 6,
+    borderRadius: 8,
   },
   errorRetryText: {
-    color: colors.text,
-    fontWeight: '600',
-    fontSize: 11,
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  section: {
+    marginBottom: 20,
+    padding: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.05)',
   },
   sectionTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.text,
-    fontFamily: 'monospace',
-    marginBottom: 8,
+    fontSize: 13,
+    fontWeight: '900',
+    color: 'rgba(103, 232, 249, 0.8)',
+    marginBottom: 16,
+    letterSpacing: 2,
+    textTransform: 'uppercase',
   },
   gpsInputContainer: {
-    marginTop: 8,
-    padding: 12,
-    backgroundColor: colors.background + '80',
-    borderRadius: 8,
+    gap: 12,
   },
   gpsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 8,
-    flexWrap: 'wrap',
+    gap: 12,
   },
   gpsLabel: {
-    color: colors.textSecondary,
-    fontFamily: 'monospace',
-    fontSize: 11,
-    fontWeight: '600',
+    color: '#64748B',
+    fontSize: 10,
+    fontWeight: '800',
+    width: 60,
+    letterSpacing: 1,
   },
   gpsInput: {
-    backgroundColor: colors.surface,
-    borderRadius: 6,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
+    flex: 1,
+    backgroundColor: '#0F172A',
+    borderRadius: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     borderWidth: 1,
-    borderColor: colors.border,
-    minWidth: 100,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
   },
   gpsInputText: {
-    color: colors.text,
-    fontFamily: 'monospace',
-    fontSize: 11,
+    color: '#F1F5F9',
+    fontSize: 12,
+    fontWeight: '600',
   },
   gpsButtons: {
     marginTop: 8,
   },
   gpsComputeButton: {
-    backgroundColor: colors.blueBtn,
-    borderRadius: 8,
-    paddingVertical: 12,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: colors.blueBtn,
+    borderRadius: 12,
+    paddingVertical: 14,
+    shadowColor: colors.blueBtn,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 4,
   },
   gpsComputeText: {
-    color: colors.text,
-    fontWeight: '700',
-    fontSize: 13,
-    fontFamily: 'monospace',
+    color: '#fff',
+    fontWeight: '800',
+    fontSize: 14,
+    letterSpacing: 1,
   },
   resultBox: {
+    flexDirection: 'row',
     alignItems: 'center',
     padding: 20,
-    gap: 8,
+    backgroundColor: 'rgba(34, 197, 94, 0.08)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(34, 197, 94, 0.3)',
+    gap: 20,
   },
   resultTitle: {
     fontSize: 16,
-    fontWeight: '700',
-    color: colors.green,
-    fontFamily: 'monospace',
+    fontWeight: '800',
+    color: '#4ADE80',
   },
   resultCount: {
-    fontSize: 14,
-    color: colors.text,
-    fontFamily: 'monospace',
+    fontSize: 13,
+    color: '#94A3B8',
+    marginTop: 2,
+    fontWeight: '600',
   },
   resultActions: {
+    flex: 1,
     flexDirection: 'row',
+    justifyContent: 'flex-end',
     gap: 12,
-    marginTop: 12,
   },
   applyButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.greenBtn,
-    borderRadius: 8,
+    gap: 8,
+    backgroundColor: '#10B981',
+    borderRadius: 10,
     paddingVertical: 10,
     paddingHorizontal: 20,
   },
   applyButtonText: {
-    color: colors.text,
-    fontWeight: '700',
+    color: '#fff',
+    fontWeight: '800',
     fontSize: 13,
   },
   retryButton: {
+    justifyContent: 'center',
+    alignItems: 'center',
     paddingVertical: 10,
     paddingHorizontal: 16,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 8,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
   },
   retryText: {
-    color: colors.textSecondary,
-    fontWeight: '600',
-    fontSize: 12,
-  },
-  loadingBox: {
-    alignItems: 'center',
-    padding: 30,
-    gap: 8,
-  },
-  loadingText: {
-    color: colors.yellow,
-    fontFamily: 'monospace',
+    color: '#F1F5F9',
+    fontWeight: '700',
     fontSize: 13,
   },
+  loadingBox: {
+    padding: 60,
+    alignItems: 'center',
+    gap: 20,
+  },
+  loadingText: {
+    color: '#94A3B8',
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 2,
+  },
 });
+

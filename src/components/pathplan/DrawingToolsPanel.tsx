@@ -33,6 +33,8 @@ interface DrawingToolsPanelProps {
   onShowCornerExtension: () => void;
   onShowSolarTableTool: () => void;
   onShowTemplateManager: () => void;
+  onShowDXFTemplates: () => void;
+  onShowFieldGenerator: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
   onUndo?: () => void;
@@ -59,6 +61,8 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
   onShowCornerExtension,
   onShowSolarTableTool,
   onShowTemplateManager,
+  onShowDXFTemplates,
+  onShowFieldGenerator,
   canUndo = false,
   canRedo = false,
   onUndo,
@@ -147,6 +151,7 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
 
   const drawingTools = [
     { name: 'line', mdiIcon: 'star-three-points-outline', title: 'Points', color: colors.greenBtn },
+    { name: 'move-field', mdiIcon: 'arrow-all', title: 'Move\nField', color: '#f59e0b' },
     { name: 'cad-draw', mdiIcon: 'draw-pen', title: 'CAD Draw', color: colors.accent },
     { name: 'precise', mdiIcon: 'map-marker-path', title: 'Precise\nPath', color: colors.blueBtn },
     { name: 'text', mdiIcon: 'text-box-edit-outline', title: 'Text', color: colors.accent },
@@ -167,8 +172,8 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
   const generatorTools: GeneratorTool[] = [
     { name: 'auto-circle', mdiIcon: 'circle-outline', title: 'Auto Circle', color: colors.accent, onPress: onShowCircleTool },
     { name: 'corner-extension', mdiIcon: 'arrow-expand-all', title: 'Corner\nExtend', color: '#f59e0b', onPress: onShowCornerExtension },
+    { name: 'field-tools', mdiIcon: 'vector-square', title: 'Marking\nTools', color: colors.blueBtn, onPress: onShowFieldGenerator },
     { name: 'solar-table', mdiIcon: 'solar-panel', title: 'Solar\nTable', color: colors.accent, onPress: onShowSolarTableTool },
-    { name: 'templates', mdiIcon: 'file-document-outline', title: 'Templates', color: colors.greenBtn, onPress: onShowTemplateManager },
   ];
 
   const handleToolPress = (toolName: string) => {
@@ -337,6 +342,13 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
               {allTools.map((tool) => {
                 const isActive = activeDrawingTool === tool.name;
                 const isGen = (tool as GeneratorTool).onPress !== undefined;
+                
+                // Dynamic icon for Move Field
+                let iconName = (tool as any).mdiIcon;
+                if (tool.name === 'move-field' && isActive) {
+                  iconName = 'close';
+                }
+
                 return (
                   <TouchableOpacity
                     key={tool.name}
@@ -347,9 +359,9 @@ export const DrawingToolsPanel: React.FC<DrawingToolsPanelProps> = ({
                     <View style={[styles.toolAccent, { backgroundColor: isActive ? tool.color : 'transparent' }]} />
                     <View style={styles.toolInner}>
                       <View style={[styles.toolIconWrap, { borderColor: (isActive ? tool.color : colors.textSecondary) + '40' }]}>
-                        {(tool as any).mdiIcon ? (
+                        {iconName ? (
                           <MaterialCommunityIcons
-                            name={(tool as any).mdiIcon}
+                            name={iconName}
                             size={20}
                             color={isActive ? tool.color : colors.textSecondary}
                           />

@@ -4,6 +4,7 @@ import { MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme/colors';
 import { useRover } from '../context/RoverContext';
 import { RobotSettingsModal } from '../components/dashboard/RobotSettingsModal';
+import { MissionHistoryScreen } from './MissionHistoryScreen';
 import QuickTuneScreen from './QuickTuneScreen';
 import { saveParamsToFile, loadParamsFromFile } from '../services/paramFileService';
 
@@ -254,6 +255,7 @@ export default function DashboardScreen() {
   const { telemetry, connectionState, roverPosition, services } = useRover();
   const mountedRef = useRef(true);
   const [showRobotSettings, setShowRobotSettings] = useState(false);
+  const [showMissionHistory, setShowMissionHistory] = useState(false);
   const [showQuickTune, setShowQuickTune] = useState(false);
   const [paramSaving, setParamSaving] = useState(false);
   const [paramLoading, setParamLoading] = useState(false);
@@ -365,6 +367,16 @@ export default function DashboardScreen() {
                 <View style={styles.chip}><Text style={styles.chipText}>4 CAT.</Text></View>
               </View>
             </BottomActionBtn>
+            <View style={styles.hGapSpace} />
+            <BottomActionBtn 
+              title="HISTORY" flex={1}
+              onPress={() => setShowMissionHistory(true)}
+            >
+               <View style={styles.actionChipRow}>
+                <View style={styles.chip}><Text style={styles.chipText}>LOGS</Text></View>
+                <View style={styles.chip}><Text style={styles.chipText}>ANALYTICS</Text></View>
+              </View>
+            </BottomActionBtn>
           </View>
         </View>
 
@@ -400,6 +412,7 @@ export default function DashboardScreen() {
 
       {/* Modals */}
       <RobotSettingsModal visible={showRobotSettings} onClose={() => setShowRobotSettings(false)} />
+      <MissionHistoryScreen visible={showMissionHistory} onClose={() => setShowMissionHistory(false)} />
       <QuickTuneScreen visible={showQuickTune} onClose={() => setShowQuickTune(false)} />
     </View>
   );

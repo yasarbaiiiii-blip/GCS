@@ -18,7 +18,7 @@ import { SolarTableDialog } from './SolarTableDialog';
 interface TemplateManagerDialogProps {
   visible: boolean;
   onClose: () => void;
-  onGenerate: (coords: { latitude: number; longitude: number }[]) => void;
+  onGenerate: (coords: { latitude: number; longitude: number }[], altitude?: number) => void;
   defaultCenter?: { lat: number; lng: number };
 }
 
@@ -74,8 +74,8 @@ export const TemplateManagerDialog: React.FC<TemplateManagerDialogProps> = ({
     setPreloadedParams(null);
   }, []);
 
-  const handleSolarGenerate = useCallback((coords: { latitude: number; longitude: number }[]) => {
-    onGenerate(coords);
+  const handleSolarGenerate = useCallback((coords: { latitude: number; longitude: number }[], altitude?: number) => {
+    onGenerate(coords, altitude);
     setShowSolarDialog(false);
     setPreloadedParams(null);
     onClose();

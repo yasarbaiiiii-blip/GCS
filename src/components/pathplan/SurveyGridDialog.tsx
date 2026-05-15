@@ -15,7 +15,7 @@ import { generateSurveyGrid } from '../../utils/geoPatterns';
 interface SurveyGridDialogProps {
   visible: boolean;
   onClose: () => void;
-  onGenerate: (waypoints: { latitude: number; longitude: number }[]) => void;
+  onGenerate: (waypoints: { latitude: number; longitude: number }[], altitude?: number) => void;
   defaultCenter?: { lat: number; lng: number; alt?: number };
 }
 
@@ -81,6 +81,7 @@ export const SurveyGridDialog: React.FC<SurveyGridDialogProps> = ({
       return;
     }
 
+    const targetAlt = parseFloat(altitude) || 30;
     const waypoints = generateSurveyGrid({
       centerLat: parseFloat(centerLat),
       centerLng: parseFloat(centerLng),
@@ -88,12 +89,13 @@ export const SurveyGridDialog: React.FC<SurveyGridDialogProps> = ({
       heightM: height,
       laneSpacingM: spacing,
       angleDegree: parseFloat(angle) || 0,
-      altitude: parseFloat(altitude) || 30,
+      altitude: targetAlt,
       overlapPercent: parseFloat(overlap) || 0,
     });
 
     onGenerate(
-      waypoints.map((wp) => ({ latitude: wp.lat, longitude: wp.lng }))
+      waypoints.map((wp) => ({ latitude: wp.lat, longitude: wp.lng })),
+      targetAlt
     );
     onClose();
   };

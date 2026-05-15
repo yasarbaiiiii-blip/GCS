@@ -39,13 +39,15 @@ import {
 } from '../../core/geometry/types';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
-const CANVAS_WIDTH = SCREEN_WIDTH - 32; // padding
-const CANVAS_HEIGHT = SCREEN_HEIGHT * 0.5;
+// Tighten canvas constraints for better alignment on tablets
+const CANVAS_WIDTH = Math.min(SCREEN_WIDTH - 80, 800); 
+const CANVAS_HEIGHT = Math.min(SCREEN_HEIGHT * 0.4, 340);
 
 interface CADAlignmentCanvasProps {
   model: CADModel | null;
   onPointsSelected: (cadA: Point2D, cadB: Point2D) => void;
   onCancel: () => void;
+  visibleLayers?: string[] | null;
 }
 
 // ============================================================
@@ -183,12 +185,66 @@ function arcToPathD(
 // Component
 // ============================================================
 
+type LayerCategory = 'center' | 'inner' | 'outer';
+
+function getEntitySection(entity: Entity, bounds: { minX: number; minY: number; maxX: number; maxY: number }): LayerCategory {
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  const centerY = (bounds.minY + bounds.maxY) / 2;
+
+  // Max possible distance from center to the furthest corner
+  const maxPossibleDist = Math.sqrt(
+    Math.pow(bounds.maxX - centerX, 2) + Math.pow(bounds.maxY - centerY, 2)
+  );
+
+  // Collect all points in the entity to find its "reach"
+  let points: Point2D[] = [];
+  if (entity.type === 'Line') {
+    points = [entity.start, entity.end];
+  } else if (entity.type === 'Point') {
+    points = [entity.position];
+  } else if (entity.type === 'Polyline') {
+    points = [entity.startPoint, ...entity.segments.map((s) => s.to)];
+  } else if (entity.type === 'Arc') {
+    points = [
+      { x: entity.center.x + entity.radius, y: entity.center.y },
+      { x: entity.center.x - entity.radius, y: entity.center.y },
+      { x: entity.center.x, y: entity.center.y + entity.radius },
+      { x: entity.center.x, y: entity.center.y - entity.radius },
+    ];
+  }
+
+  // Calculate the maximum distance of any point in the entity from the center
+  const maxEntityDist = Math.max(
+    ...points.map((p) => Math.sqrt(Math.pow(p.x - centerX, 2) + Math.pow(p.y - centerY, 2)))
+  );
+
+  const ratio = maxEntityDist / (maxPossibleDist || 1);
+
+  // Divide into 3 concentric zones
+  if (ratio < 0.35) return 'center'; // Central core
+  if (ratio < 0.75) return 'inner';  // Inner ring
+  return 'outer';                   // Outer boundary
+}
+
+const LAYER_CONFIG: { key: LayerCategory; label: string; icon: string; color: string }[] = [
+  { key: 'outer', label: 'Outer', icon: 'vector-square', color: colors.cyan },
+  { key: 'inner', label: 'Inner', icon: 'fit-to-screen-outline', color: '#f59e0b' },
+  { key: 'center', label: 'Center', icon: 'crosshairs', color: '#a78bfa' },
+];
+
+
 export const CADAlignmentCanvas: React.FC<CADAlignmentCanvasProps> = ({
   model,
   onPointsSelected,
   onCancel,
+  visibleLayers,
 }) => {
   const [selectedPoints, setSelectedPoints] = useState<Point2D[]>([]);
+  const [visibleCategories, setVisibleCategories] = useState<Record<LayerCategory, boolean>>({
+    outer: true,
+    inner: true,
+    center: true,
+  });
   const svgRef = useRef<View>(null);
 
   // Compute view transform once
@@ -198,6 +254,19 @@ export const CADAlignmentCanvas: React.FC<CADAlignmentCanvasProps> = ({
     const t = computeViewTransform(b);
     return { bounds: b, transform: t };
   }, [model]);
+
+  const toggleCategory = (cat: LayerCategory) => {
+    setVisibleCategories((prev) => ({ ...prev, [cat]: !prev[cat] }));
+  };
+
+  // Filter entities based on concentric sections
+  const filteredEntities = useMemo(() => {
+    if (!model || !bounds) return [];
+    return model.entities.filter((e) => {
+      const section = getEntitySection(e, bounds);
+      return visibleCategories[section];
+    });
+  }, [model, visibleCategories, bounds]);
 
   // Handle canvas tap → select CAD reference point
   const handleCanvasPress = useCallback(
@@ -358,6 +427,33 @@ export const CADAlignmentCanvas: React.FC<CADAlignmentCanvasProps> = ({
         </TouchableOpacity>
       </View>
 
+      {/* Visibility Controls */}
+      <View style={styles.visibilityContainer}>
+        {LAYER_CONFIG.map((config) => {
+          const isActive = visibleCategories[config.key];
+          return (
+            <TouchableOpacity
+              key={config.key}
+              style={[
+                styles.visibilityBtn,
+                isActive && { backgroundColor: config.color + '20', borderColor: config.color },
+              ]}
+              onPress={() => toggleCategory(config.key)}
+              activeOpacity={0.7}
+            >
+              <MaterialCommunityIcons
+                name={(isActive ? 'checkbox-marked' : 'checkbox-blank-outline') as any}
+                size={16}
+                color={isActive ? config.color : colors.textMuted}
+              />
+              <Text style={[styles.visibilityLabel, isActive && { color: config.color }]}>
+                {config.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
       {/* Canvas */}
       <View style={styles.canvasWrapper}>
         <Svg
@@ -370,7 +466,7 @@ export const CADAlignmentCanvas: React.FC<CADAlignmentCanvasProps> = ({
             {/* Grid (subtle) */}
             {bounds && renderGrid(bounds, transform)}
             {/* Entities */}
-            {model.entities.map((entity, i) => renderEntity(entity, i))}
+            {filteredEntities.map((entity, i) => renderEntity(entity, i))}
             {/* Selected reference points */}
             {renderSelectedPoints()}
           </G>
@@ -441,20 +537,34 @@ const styles = StyleSheet.create({
   statusBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
+    gap: 12,
+    marginBottom: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    backgroundColor: 'rgba(59, 130, 246, 0.08)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(59, 130, 246, 0.2)',
   },
   statusText: {
     flex: 1,
     fontFamily: 'monospace',
-    fontSize: 13,
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: 0.5,
   },
   canvasWrapper: {
     alignSelf: 'center',
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 8,
+    borderRadius: 16,
     overflow: 'hidden',
+    backgroundColor: '#000',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 6,
   },
   canvas: {
     backgroundColor: colors.background + 'CC',
@@ -465,6 +575,42 @@ const styles = StyleSheet.create({
     fontSize: 10,
     textAlign: 'center',
     marginTop: 6,
+  },
+  visibilityContainer: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: colors.cardBg,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignSelf: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  visibilityBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    backgroundColor: 'rgba(255,255,255,0.03)',
+  },
+  visibilityLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    color: colors.textSecondary,
   },
   emptyText: {
     color: colors.textSecondary,

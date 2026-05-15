@@ -32,6 +32,7 @@ const STORAGE_KEYS = {
   DASHBOARD_UI_STATE: '@dashboard/ui_state',
   // Skip audit history
   MISSION_SKIP_AUDIT: '@mission/skip_audit',
+  MISSION_HISTORY: '@mission/history',
 } as const;
 
 export interface MissionMetadata {
@@ -69,6 +70,19 @@ export interface CrashRecoveryData {
   waypoints?: Waypoint[];
   statusMap?: WaypointStatusMap;
   metadata?: MissionMetadata;
+}
+
+export interface MissionHistoryItem {
+  id: string;
+  name: string;
+  timestamp: string;
+  startTime: string;
+  endTime: string;
+  duration: number; // seconds
+  distance: number; // meters
+  status: 'SUCCESS' | 'FAILED' | 'STOPPED';
+  pointCount: number;
+  mode: string | null;
 }
 
 class PersistentStorageService {
@@ -529,6 +543,57 @@ class PersistentStorageService {
     } catch (error) {
       console.error('[Storage] ❌ Failed to get last save timestamp:', error);
       return null;
+    }
+  }
+
+  /**
+   * Save mission to history
+   */
+  async saveToHistory(item: MissionHistoryItem): Promise<boolean> {
+    try {
+      const existing = await AsyncStorage.getItem(STORAGE_KEYS.MISSION_HISTORY);
+      const history = existing ? (JSON.parse(existing) as MissionHistoryItem[]) : [];
+      
+      // Add to beginning of array (most recent first)
+      history.unshift(item);
+      
+      // Limit history to 50 items
+      const trimmedHistory = history.slice(0, 50);
+      
+      await AsyncStorage.setItem(STORAGE_KEYS.MISSION_HISTORY, JSON.stringify(trimmedHistory));
+      console.log('[Storage] ✅ Saved mission to history:', item.id);
+      return true;
+    } catch (error) {
+      console.error('[Storage] ❌ Failed to save to history:', error);
+      return false;
+    }
+  }
+
+  /**
+   * Load mission history
+   */
+  async loadHistory(): Promise<MissionHistoryItem[]> {
+    try {
+      const data = await AsyncStorage.getItem(STORAGE_KEYS.MISSION_HISTORY);
+      if (!data) return [];
+      return JSON.parse(data) as MissionHistoryItem[];
+    } catch (error) {
+      console.error('[Storage] ❌ Failed to load history:', error);
+      return [];
+    }
+  }
+
+  /**
+   * Clear mission history
+   */
+  async clearHistory(): Promise<boolean> {
+    try {
+      await AsyncStorage.removeItem(STORAGE_KEYS.MISSION_HISTORY);
+      console.log('[Storage] 🗑️ Cleared mission history');
+      return true;
+    } catch (error) {
+      console.error('[Storage] ❌ Failed to clear history:', error);
+      return false;
     }
   }
 

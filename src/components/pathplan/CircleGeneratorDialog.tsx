@@ -15,7 +15,7 @@ import { generateCircleWaypoints } from '../../utils/geoPatterns';
 interface CircleGeneratorDialogProps {
   visible: boolean;
   onClose: () => void;
-  onGenerate: (waypoints: { latitude: number; longitude: number }[]) => void;
+  onGenerate: (waypoints: { latitude: number; longitude: number }[], altitude?: number) => void;
   defaultCenter?: { lat: number; lng: number; alt?: number };
 }
 
@@ -73,18 +73,20 @@ export const CircleGeneratorDialog: React.FC<CircleGeneratorDialogProps> = ({
       return;
     }
 
+    const targetAlt = parseFloat(altitude) || 30;
     const waypoints = generateCircleWaypoints({
       centerLat: parseFloat(centerLat),
       centerLng: parseFloat(centerLng),
       radiusM: radiusM,
       numPoints: numPoints,
-      altitude: parseFloat(altitude) || 30,
+      altitude: targetAlt,
       startAngleDeg: parseFloat(startAngle) || 0,
       clockwise: clockwise,
     });
 
     onGenerate(
-      waypoints.map((wp) => ({ latitude: wp.lat, longitude: wp.lng }))
+      waypoints.map((wp) => ({ latitude: wp.lat, longitude: wp.lng })),
+      targetAlt
     );
     onClose();
   };

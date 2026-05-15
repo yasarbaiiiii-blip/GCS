@@ -42,7 +42,7 @@ export type UseCADAlignmentReturn = {
   errorMessage: string | null;
 
   // Actions
-  loadDXF: (content: string) => void;
+  loadDXF: (content: string, visibleLayers?: string[] | null) => void;
   setCADPoints: (a: Point2D, b: Point2D) => void;
   setGPSPoints: (a: GeoPoint, b: GeoPoint) => void;
   computeAlignment: () => void;
@@ -129,18 +129,26 @@ export function useCADAlignment(
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   /** Step 1: Parse DXF content → CADModel */
-  const loadDXF = useCallback((content: string) => {
+  const loadDXF = useCallback((content: string, visibleLayers?: string[] | null) => {
     try {
       setErrorMessage(null);
       const model = parseDXF(content);
 
-      if (model.entities.length === 0) {
+      let filteredModel = model;
+      if (visibleLayers && visibleLayers.length > 0) {
+        filteredModel = {
+          ...model,
+          entities: model.entities.filter(e => !e.layer || visibleLayers.includes(e.layer)),
+        };
+      }
+
+      if (filteredModel.entities.length === 0) {
         setErrorMessage('No supported entities found in DXF file.');
         setState('error');
         return;
       }
 
-      setCadModel(model);
+      setCadModel(filteredModel);
       setCadPointA(null);
       setCadPointB(null);
       setGeoPointA(null);

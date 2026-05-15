@@ -25,6 +25,7 @@
 import React, { useEffect } from 'react';
 import { useTelemetry } from './TelemetryContext';
 import { useMission } from './MissionContext';
+import { MissionHistoryCoordinator } from './MissionHistoryCoordinator';
 
 /**
  * SocketEventCoordinator
@@ -60,7 +61,10 @@ export function SocketEventCoordinator({ children }: { children: React.ReactNode
   }, [socket, connectionState, setMissionMode]);
 
   // This component only coordinates side-effects — just pass through children
-  return React.createElement(React.Fragment, null, children);
+  return React.createElement(React.Fragment, null, 
+    React.createElement(MissionHistoryCoordinator, null),
+    children
+  );
 }
 
 export default SocketEventCoordinator;

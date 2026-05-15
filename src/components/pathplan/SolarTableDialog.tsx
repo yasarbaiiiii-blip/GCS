@@ -35,7 +35,7 @@ import { TemplateStorage } from '../../services/TemplateStorage';
 interface SolarTableDialogProps {
   visible: boolean;
   onClose: () => void;
-  onGenerate: (coords: { latitude: number; longitude: number }[]) => void;
+  onGenerate: (coords: { latitude: number; longitude: number }[], altitude?: number) => void;
   defaultCenter?: { lat: number; lng: number };
   initialParams?: SolarTableParams;
   startAtStep?: 2;
@@ -318,7 +318,7 @@ export const SolarTableDialog: React.FC<SolarTableDialogProps> = ({
       return;
     }
     const coords = georef.map((c) => ({ latitude: c.lat, longitude: c.lon }));
-    onGenerate(coords);
+    onGenerate(coords, 0); // Solar piles usually at ground level
     handleClose();
   };
 
